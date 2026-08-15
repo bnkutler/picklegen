@@ -14,6 +14,7 @@ import {
   isAuthenticated,
   requireAuth,
 } from './auth.js';
+import { initDb } from './db.js';
 import rosterRoutes from './routes/roster.js';
 import sessionRoutes from './routes/sessions.js';
 
@@ -100,6 +101,9 @@ if (existsSync(distDir)) {
   app.log.warn(`No build found at ${distDir}. Run "npm run build", or use "npm run dev".`);
 }
 
+// Create the schema before accepting traffic.
+await initDb();
+
 const port = Number(process.env.PORT) || 3000;
 await app.listen({ port, host: '0.0.0.0' });
-console.log(`PickleGen listening on http://localhost:${port}`);
+console.log(`picklegen listening on http://localhost:${port}`);

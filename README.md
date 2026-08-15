@@ -25,7 +25,9 @@ Fill in `.env`:
 | `ADMIN_USERNAME` | The username all admins share. |
 | `ADMIN_PASSWORD_HASH` | Output of `npm run hash-password`. The plain password is never stored. |
 | `SESSION_SECRET` | Signs the session cookie. `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` |
-| `DATABASE_PATH` | Where the SQLite file lives. On a hosted deploy, point this at a mounted volume. |
+| `DATABASE_PATH` | Local only — where the SQLite file lives. Ignored when `DATABASE_URL` is set. |
+| `DATABASE_URL` | Hosted only — a Turso `libsql://…` URL. Omit for local development. |
+| `DATABASE_AUTH_TOKEN` | Hosted only — the Turso token that goes with `DATABASE_URL`. |
 
 Then:
 
@@ -141,13 +143,15 @@ not reported.
 
 ## Notes on choices
 
-**Persistence — SQLite on a disk.** One file, synchronous queries, no pool, backup
-is `cp`. At a few dozen writes a week nothing is under pressure. Deploy to a host
-with a persistent volume (Railway or Fly.io) and point `DATABASE_PATH` at it.
+**Persistence — SQLite, local file or Turso.** One `@libsql/client` talks to both:
+a plain file (`file:./data/picklegen.db`) in development, and a hosted Turso
+database in production. Same SQL, same code path, so there is no gap between what
+you test locally and what runs deployed. At a few dozen writes a week nothing here
+is under pressure.
 
-> To deploy somewhere serverless (Vercel/Netlify), the filesystem is ephemeral and
-> the roster would vanish. Swap `db.js` for **Turso** — same SQL, same schema,
-> works from ephemeral functions. All DB access is behind that one module.
+Turso exists because free hosts give you an ephemeral filesystem — a SQLite file
+on the box is wiped on every restart and redeploy, which would silently lose the
+roster. Moving just the database off the instance keeps the whole thing free.
 
 **Auth.** The password hash lives in an env var, not the database — so there's no
 user table, no reset flow, no admin UI to build. The session is a signed `httpOnly`
@@ -198,6 +202,19 @@ npm run build
 NODE_ENV=production npm start
 ```
 
-On Railway/Fly: mount a volume, set `DATABASE_PATH` to a path inside it, set the
-env vars above, and use `npm run build && npm start` as the start command. Back up
-by copying the SQLite file.
+### Render + Turso (free)
+
+1. **Create the database.** Sign up at [turso.tech](https://turso.tech) (no card),
+   create a database, and copy its `libsql://…` URL and an auth token.
+2. **Hash the admin password** locally: `npm run hash-password`.
+3. **Deploy.** In Render: *New → Blueprint*, point it at this repo. `render.yaml`
+   creates the service; fill in `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH`,
+   `DATABASE_URL` and `DATABASE_AUTH_TOKEN` in the dashboard. `SESSION_SECRET` is
+   generated for you.
+
+The schema is created automatically on first boot.
+
+**Free-instance tradeoff:** Render sleeps a free service after 15 minutes idle, so
+the first request afterwards takes about a minute to wake. Fine for weekly club
+use; tell whoever is testing, or they'll assume it's broken. A paid instance type
+removes the sleep — the database setup is unchanged either way.

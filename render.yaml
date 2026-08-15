@@ -1,0 +1,33 @@
+# Render Blueprint. In the Render dashboard: New > Blueprint, point it at this
+# repo, and it creates the service with these settings. Fill the secrets marked
+# `sync: false` in the dashboard -- they are deliberately not stored in git.
+services:
+  - type: web
+    name: picklegen
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: node server/index.js
+    healthCheckPath: /api/me
+    envVars:
+      - key: NODE_ENV
+        value: production
+
+      # Shared admin login.
+      - key: ADMIN_USERNAME
+        sync: false
+      # Generate locally with: npm run hash-password
+      - key: ADMIN_PASSWORD_HASH
+        sync: false
+
+      # Render generates a strong random value on first deploy.
+      - key: SESSION_SECRET
+        generateValue: true
+
+      # Turso database, e.g. libsql://picklegen-yourname.turso.io
+      # Free instances have an ephemeral filesystem, so the database cannot
+      # live on disk here -- it lives in Turso instead.
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_AUTH_TOKEN
+        sync: false

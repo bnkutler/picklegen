@@ -19,7 +19,7 @@ export default async function sessionRoutes(app) {
       return reply.code(400).send({ error: 'select who is playing today first.' });
     }
 
-    const roster = listMembers();
+    const roster = await listMembers();
     const byId = new Map(roster.map((m) => [m.id, m]));
     const players = presentPlayerIds.map((id) => byId.get(id)).filter(Boolean);
 
@@ -50,7 +50,7 @@ export default async function sessionRoutes(app) {
       return reply.code(400).send({ error: 'nothing to save — no players recorded.' });
     }
 
-    const saved = saveSession({
+    const saved = await saveSession({
       label: (typeof label === 'string' && label.trim()) || defaultLabel(),
       instruction: typeof instruction === 'string' ? instruction : '',
       seed: Number.isInteger(seed) ? seed : 0,
@@ -62,16 +62,16 @@ export default async function sessionRoutes(app) {
     return reply.code(201).send({ session: saved });
   });
 
-  app.get('/api/sessions', async () => ({ sessions: listSessions() }));
+  app.get('/api/sessions', async () => ({ sessions: await listSessions() }));
 
   app.get('/api/sessions/:id', async (request, reply) => {
-    const session = getSession(request.params.id);
+    const session = await getSession(request.params.id);
     if (!session) return reply.code(404).send({ error: 'no such saved session.' });
     return { session };
   });
 
   app.delete('/api/sessions/:id', async (request, reply) => {
-    if (!deleteSession(request.params.id)) {
+    if (!(await deleteSession(request.params.id))) {
       return reply.code(404).send({ error: 'no such saved session.' });
     }
     return { ok: true };
