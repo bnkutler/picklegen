@@ -31,6 +31,31 @@ if (!process.env.SESSION_SECRET) {
   process.exit(1);
 }
 
+// Check the login config at boot and say plainly what's wrong, rather than
+// letting every sign-in fail with an unexplained "wrong username or password".
+// The hash is never logged -- only its shape.
+{
+  const hash = (process.env.ADMIN_PASSWORD_HASH || '').trim();
+  const user = (process.env.ADMIN_USERNAME || 'admin').trim();
+  if (!hash) {
+    app.log.error(
+      'LOGIN CONFIG: ADMIN_PASSWORD_HASH is not set — nobody can sign in. Generate one with: npm run hash-password',
+    );
+  } else if (hash.startsWith('ADMIN_PASSWORD_HASH=')) {
+    app.log.error(
+      'LOGIN CONFIG: ADMIN_PASSWORD_HASH still has the "ADMIN_PASSWORD_HASH=" prefix in its value. ' +
+        'Set the value to just the part AFTER the "=".',
+    );
+  } else if (!/^[0-9a-f]{32}:[0-9a-f]{128}$/.test(hash)) {
+    app.log.error(
+      `LOGIN CONFIG: ADMIN_PASSWORD_HASH is malformed — got ${hash.length} characters, expected 161 ` +
+        'in the form <32 hex>:<128 hex>. It was probably truncated when pasted.',
+    );
+  } else {
+    app.log.info(`LOGIN CONFIG: ok — username "${user}", password hash looks valid.`);
+  }
+}
+
 await app.register(cookie, { secret: process.env.SESSION_SECRET });
 await app.register(rateLimit, { global: false });
 
@@ -46,8 +71,10 @@ app.post(
   },
   async (request, reply) => {
     const { username, password } = request.body ?? {};
-    const expectedUser = process.env.ADMIN_USERNAME || 'admin';
-    const storedHash = process.env.ADMIN_PASSWORD_HASH;
+    // Trim: values pasted into a hosting dashboard often carry stray
+    // whitespace or a trailing newline, which would silently fail every login.
+    const expectedUser = (process.env.ADMIN_USERNAME || 'admin').trim();
+    const storedHash = (process.env.ADMIN_PASSWORD_HASH || '').trim();
 
     if (!storedHash) {
       app.log.error('ADMIN_PASSWORD_HASH is not set; run: npm run hash-password');
