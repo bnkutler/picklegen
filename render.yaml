@@ -6,7 +6,10 @@ services:
     name: picklegen
     runtime: node
     plan: free
-    buildCommand: npm ci && npm run build
+    # --include=dev is required: NODE_ENV=production (below) otherwise makes
+    # npm skip devDependencies, and Vite lives there -- the frontend build
+    # would fail with "vite: command not found".
+    buildCommand: npm ci --include=dev && npm run build
     startCommand: node server/index.js
     healthCheckPath: /api/me
     envVars:
