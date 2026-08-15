@@ -12,7 +12,8 @@
     "start": "NODE_ENV=production node server/index.js",
     "test": "vitest run",
     "test:watch": "vitest",
-    "hash-password": "node server/scripts/hash-password.js"
+    "hash-password": "node server/scripts/hash-password.js",
+    "db:check": "node server/scripts/db-check.js"
   },
   "dependencies": {
     "@fastify/cookie": "^11.0.2",
