@@ -1,0 +1,100 @@
+import { listMembers, saveSession, listSessions, getSession, deleteSession } from '../db.js';
+import { generateMatchups } from '../engine/pairing.js';
+import { randomSeed } from '../engine/rng.js';
+
+export default async function sessionRoutes(app) {
+  /**
+   * Run the pairing engine.
+   * Body: { plan, presentPlayerIds, seed? }
+   * Returns the matchups without saving — the admin saves explicitly, so a
+   * regenerate doesn't litter the history with discarded attempts.
+   */
+  app.post('/api/generate', async (request, reply) => {
+    const { plan, presentPlayerIds, seed } = request.body ?? {};
+
+    const invalid = validatePlan(plan);
+    if (invalid) return reply.code(400).send({ error: invalid });
+
+    if (!Array.isArray(presentPlayerIds) || presentPlayerIds.length === 0) {
+      return reply.code(400).send({ error: 'select who is playing today first.' });
+    }
+
+    const roster = listMembers();
+    const byId = new Map(roster.map((m) => [m.id, m]));
+    const players = presentPlayerIds.map((id) => byId.get(id)).filter(Boolean);
+
+    if (players.length !== presentPlayerIds.length) {
+      return reply.code(400).send({ error: 'some selected players are no longer on the roster.' });
+    }
+
+    const usedSeed = Number.isInteger(seed) ? seed >>> 0 : randomSeed();
+    const result = generateMatchups({ plan, players, seed: usedSeed });
+
+    return {
+      result,
+      seed: usedSeed,
+      players: players.map((p) => ({ id: p.id, name: p.name, gender: p.gender, rank: p.rank })),
+    };
+  });
+
+  /** Save a generated set of matchups so it shows up in history. */
+  app.post('/api/sessions', async (request, reply) => {
+    const { label, instruction, plan, players, result, seed } = request.body ?? {};
+
+    const invalid = validatePlan(plan);
+    if (invalid) return reply.code(400).send({ error: invalid });
+    if (!result || !Array.isArray(result.rounds)) {
+      return reply.code(400).send({ error: 'nothing to save — generate the matchups first.' });
+    }
+    if (!Array.isArray(players) || players.length === 0) {
+      return reply.code(400).send({ error: 'nothing to save — no players recorded.' });
+    }
+
+    const saved = saveSession({
+      label: (typeof label === 'string' && label.trim()) || defaultLabel(),
+      instruction: typeof instruction === 'string' ? instruction : '',
+      seed: Number.isInteger(seed) ? seed : 0,
+      plan,
+      players,
+      result,
+    });
+
+    return reply.code(201).send({ session: saved });
+  });
+
+  app.get('/api/sessions', async () => ({ sessions: listSessions() }));
+
+  app.get('/api/sessions/:id', async (request, reply) => {
+    const session = getSession(request.params.id);
+    if (!session) return reply.code(404).send({ error: 'no such saved session.' });
+    return { session };
+  });
+
+  app.delete('/api/sessions/:id', async (request, reply) => {
+    if (!deleteSession(request.params.id)) {
+      return reply.code(404).send({ error: 'no such saved session.' });
+    }
+    return { ok: true };
+  });
+}
+
+function validatePlan(plan) {
+  if (!plan || typeof plan !== 'object') return 'a round plan is required.';
+  if (!Number.isInteger(plan.courts) || plan.courts < 1) return 'the plan needs at least one court.';
+  if (!Array.isArray(plan.rounds) || plan.rounds.length === 0) return 'the plan needs at least one round.';
+  for (const round of plan.rounds) {
+    if (!round || !['mixed', 'gendered', 'any'].includes(round.type)) {
+      return 'each round needs a type of mixed, gendered, or any.';
+    }
+  }
+  return null;
+}
+
+function defaultLabel() {
+  return new Date().toLocaleDateString('en-US', {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}

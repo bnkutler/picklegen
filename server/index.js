@@ -1,0 +1,105 @@
+import 'dotenv/config';
+import Fastify from 'fastify';
+import cookie from '@fastify/cookie';
+import rateLimit from '@fastify/rate-limit';
+import fastifyStatic from '@fastify/static';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import { existsSync } from 'node:fs';
+
+import {
+  verifyPassword,
+  setSessionCookie,
+  clearSessionCookie,
+  isAuthenticated,
+  requireAuth,
+} from './auth.js';
+import rosterRoutes from './routes/roster.js';
+import sessionRoutes from './routes/sessions.js';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const distDir = join(here, '..', 'dist');
+const isProd = process.env.NODE_ENV === 'production';
+
+const app = Fastify({
+  logger: { level: isProd ? 'info' : 'warn' },
+});
+
+if (!process.env.SESSION_SECRET) {
+  app.log.error('SESSION_SECRET is not set. Copy .env.example to .env and fill it in.');
+  process.exit(1);
+}
+
+await app.register(cookie, { secret: process.env.SESSION_SECRET });
+await app.register(rateLimit, { global: false });
+
+// ---------------------------------------------------------------------------
+// Auth (the only unauthenticated API routes)
+// ---------------------------------------------------------------------------
+
+app.post(
+  '/api/login',
+  {
+    // Slow down password guessing without getting in a real admin's way.
+    config: { rateLimit: { max: 10, timeWindow: '5 minutes' } },
+  },
+  async (request, reply) => {
+    const { username, password } = request.body ?? {};
+    const expectedUser = process.env.ADMIN_USERNAME || 'admin';
+    const storedHash = process.env.ADMIN_PASSWORD_HASH;
+
+    if (!storedHash) {
+      app.log.error('ADMIN_PASSWORD_HASH is not set; run: npm run hash-password');
+      return reply.code(503).send({ error: 'server is not configured for login yet.' });
+    }
+
+    const ok =
+      typeof username === 'string' &&
+      typeof password === 'string' &&
+      username.trim() === expectedUser &&
+      verifyPassword(password, storedHash);
+
+    if (!ok) return reply.code(401).send({ error: 'wrong username or password.' });
+
+    setSessionCookie(reply);
+    return { ok: true };
+  },
+);
+
+app.post('/api/logout', async (_request, reply) => {
+  clearSessionCookie(reply);
+  return { ok: true };
+});
+
+app.get('/api/me', async (request) => ({ authenticated: isAuthenticated(request) }));
+
+// ---------------------------------------------------------------------------
+// Everything else under /api requires the shared login
+// ---------------------------------------------------------------------------
+
+await app.register(async (instance) => {
+  instance.addHook('preHandler', requireAuth);
+  await instance.register(rosterRoutes);
+  await instance.register(sessionRoutes);
+});
+
+// ---------------------------------------------------------------------------
+// Static frontend (same origin as the API — no CORS, one deploy)
+// ---------------------------------------------------------------------------
+
+if (existsSync(distDir)) {
+  await app.register(fastifyStatic, { root: distDir });
+  // SPA fallback: any non-API path serves index.html.
+  app.setNotFoundHandler((request, reply) => {
+    if (request.raw.url?.startsWith('/api/')) {
+      return reply.code(404).send({ error: 'not found.' });
+    }
+    return reply.sendFile('index.html');
+  });
+} else {
+  app.log.warn(`No build found at ${distDir}. Run "npm run build", or use "npm run dev".`);
+}
+
+const port = Number(process.env.PORT) || 3000;
+await app.listen({ port, host: '0.0.0.0' });
+console.log(`PickleGen listening on http://localhost:${port}`);
