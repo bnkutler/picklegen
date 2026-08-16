@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { api } from '../api.js';
 
-export default function Login({ onSignedIn }) {
+export default function Login({ clubName, onSignedIn }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -29,7 +29,7 @@ export default function Login({ onSignedIn }) {
           <h1>
             picklegen<span className="brand-cursor" aria-hidden="true" />
           </h1>
-          <p>wisconsin pickleball club</p>
+          {clubName && <p>{clubName}</p>}
         </div>
         <form className="card" onSubmit={submit}>
           {error && <div className="msg msg-error">{error}</div>}

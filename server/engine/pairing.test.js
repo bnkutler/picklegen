@@ -205,31 +205,149 @@ describe('mixed rounds', () => {
 });
 
 describe('ranked rounds', () => {
-  it('groups similar ranks onto the same court', () => {
-    const players = makePlayers(16);
+  // Ranks are per gender, so a court's rank grouping is judged within a gender.
+  const rankSetOf = (court, byId) =>
+    [...court.teamA, ...court.teamB].map((id) => byId.get(id).rank).sort((a, b) => a - b);
+
+  it('puts the top four together when the rank group is one court wide', () => {
+    // 8 women + 8 men, gendered: two women's courts and two men's courts, and
+    // with a group of 4 each must be exactly ranks 1-4 or 5-8.
+    const players = makePlayers(16, { women: 8 });
+    const byId = new Map(players.map((p) => [p.id, p]));
     const res = generateMatchups({
-      plan: plan({ courts: 4, rounds: [{ index: 1, type: 'any', ranked: true }] }),
+      plan: plan({
+        courts: 4,
+        rankGroupSize: 4,
+        rounds: [{ index: 1, type: 'gendered', ranked: true }],
+      }),
       players,
       seed: 13,
     });
-    const byId = new Map(players.map((p) => [p.id, p]));
+
     for (const court of res.rounds[0].courts) {
-      const ranks = [...court.teamA, ...court.teamB].map((id) => byId.get(id).rank);
-      // With 16 sequentially-ranked players on 4 courts, a perfect grouping is
-      // a spread of 3. Allow a little slack for repeat-avoidance pressure.
-      expect(Math.max(...ranks) - Math.min(...ranks)).toBeLessThanOrEqual(5);
+      const ranks = rankSetOf(court, byId);
+      expect(ranks, `court ranks ${ranks.join(',')}`).toEqual(
+        ranks[0] === 1 ? [1, 2, 3, 4] : [5, 6, 7, 8],
+      );
     }
+  });
+
+  it('keeps every ranked court inside one rank group', () => {
+    const players = makePlayers(24, { women: 12 });
+    const byId = new Map(players.map((p) => [p.id, p]));
+    for (const groupSize of [4, 8, 12]) {
+      const res = generateMatchups({
+        plan: plan({
+          courts: 6,
+          rankGroupSize: groupSize,
+          rounds: [{ index: 1, type: 'gendered', ranked: true }],
+        }),
+        players,
+        seed: 13,
+      });
+      for (const court of res.rounds[0].courts) {
+        const ranks = rankSetOf(court, byId);
+        expect(
+          ranks[ranks.length - 1] - ranks[0],
+          `group of ${groupSize} produced ${ranks.join(',')}`,
+        ).toBeLessThanOrEqual(groupSize - 1);
+      }
+    }
+  });
+
+  it('a tighter group never produces a looser spread than a wider one', () => {
+    const players = makePlayers(24, { women: 12 });
+    const byId = new Map(players.map((p) => [p.id, p]));
+    const worstSpread = (groupSize) => {
+      const res = generateMatchups({
+        plan: plan({
+          courts: 6,
+          rankGroupSize: groupSize,
+          rounds: [{ index: 1, type: 'gendered', ranked: true }],
+        }),
+        players,
+        seed: 4,
+      });
+      return Math.max(
+        ...res.rounds[0].courts.map((c) => {
+          const ranks = rankSetOf(c, byId);
+          return ranks[ranks.length - 1] - ranks[0];
+        }),
+      );
+    };
+    expect(worstSpread(4)).toBeLessThanOrEqual(worstSpread(8));
   });
 
   it('balances the two teams on a court by combined rank', () => {
     const res = generateMatchups({
-      plan: plan({ courts: 4, rounds: [{ index: 1, type: 'any', ranked: true }] }),
-      players: makePlayers(16),
+      plan: plan({
+        courts: 4,
+        rankGroupSize: 4,
+        rounds: [{ index: 1, type: 'gendered', ranked: true }],
+      }),
+      players: makePlayers(16, { women: 8 }),
       seed: 13,
     });
     for (const court of res.rounds[0].courts) {
       // 1&4 vs 2&3 within a rank-grouped court gives an imbalance of 0-0.5.
       expect(court.meta.imbalance).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it('holds the rank groups across later rounds, not just the first', () => {
+    const players = makePlayers(16, { women: 8 });
+    const byId = new Map(players.map((p) => [p.id, p]));
+    const res = generateMatchups({
+      plan: plan({
+        courts: 4,
+        rankGroupSize: 4,
+        rounds: [1, 2, 3].map((i) => ({ index: i, type: 'gendered', ranked: true })),
+      }),
+      players,
+      seed: 61,
+    });
+
+    for (const round of res.rounds) {
+      for (const court of round.courts) {
+        const ranks = rankSetOf(court, byId);
+        expect(ranks[3] - ranks[0], `round ${round.index}: ${ranks.join(',')}`).toBe(3);
+      }
+    }
+  });
+
+  it('rotates partners inside a rank group instead of repeating them', () => {
+    // A group of 4 can only ever form 3 distinct pairings, so across 3 rounds
+    // every player should get all three of their groupmates as a partner once.
+    const players = makePlayers(16, { women: 8 });
+    const res = generateMatchups({
+      plan: plan({
+        courts: 4,
+        rankGroupSize: 4,
+        rounds: [1, 2, 3].map((i) => ({ index: i, type: 'gendered', ranked: true })),
+      }),
+      players,
+      seed: 61,
+    });
+    expect(res.diagnostics.repeatPartners).toBe(0);
+  });
+
+  it('reports the rank group it used', () => {
+    const res = generateMatchups({
+      plan: plan({ courts: 4, rankGroupSize: 6, rounds: [{ index: 1, type: 'any', ranked: true }] }),
+      players: makePlayers(16),
+      seed: 1,
+    });
+    expect(res.rankGroupSize).toBe(6);
+  });
+
+  it('falls back to a sane group when the plan gives a nonsense one', () => {
+    for (const bad of [undefined, null, 0, 3, -5, 'wide']) {
+      const res = generateMatchups({
+        plan: plan({ courts: 4, rankGroupSize: bad, rounds: [{ index: 1, type: 'any', ranked: true }] }),
+        players: makePlayers(16),
+        seed: 1,
+      });
+      expect(res.rankGroupSize).toBe(8);
     }
   });
 });
@@ -246,6 +364,37 @@ describe('repeat avoidance', () => {
     });
     // 16 players over 4 rounds has plenty of room for all-unique partners.
     expect(res.diagnostics.repeatPartners).toBe(0);
+  });
+
+  it('accepts a rematch rather than pulling someone out of their rank group', () => {
+    // 8 women, 2 courts, a group of 4: the same four face each other every
+    // round by design. That is the trade the admin asked for -- rematches are
+    // fine, rank drift is not.
+    const players = makePlayers(8, { women: 8 });
+    const byId = new Map(players.map((p) => [p.id, p]));
+    const res = generateMatchups({
+      plan: plan({
+        courts: 2,
+        rankGroupSize: 4,
+        rounds: [1, 2, 3, 4].map((i) => ({ index: i, type: 'gendered', ranked: true })),
+      }),
+      players,
+      seed: 34,
+    });
+
+    for (const round of res.rounds) {
+      for (const court of round.courts) {
+        const ranks = [...court.teamA, ...court.teamB]
+          .map((id) => byId.get(id).rank)
+          .sort((a, b) => a - b);
+        expect(ranks).toEqual(ranks[0] === 1 ? [1, 2, 3, 4] : [5, 6, 7, 8]);
+      }
+    }
+    // Each group of four has 6 possible partnerships, and 4 rounds hand out 8
+    // of them, so 2 repeats per group are unavoidable -- 4 across both groups.
+    // The engine should hit that floor exactly, not exceed it.
+    expect(res.diagnostics.repeatPartners).toBe(4);
+    expect(res.diagnostics.repeatOpponents).toBeGreaterThan(0);
   });
 });
 

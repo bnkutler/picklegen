@@ -1,8 +1,11 @@
 import { useState, useEffect } from 'react';
 import { api } from '../api.js';
 import MatchupView from '../components/MatchupView.jsx';
+import Standings from '../components/Standings.jsx';
+import { DEFAULT_RANKING_RULE } from '../lib/standings.js';
 
-export default function History({ active, onAuthLoss }) {
+export default function History({ active, settings, onAuthLoss }) {
+  const [tab, setTab] = useState('matchups');
   const [sessions, setSessions] = useState([]);
   const [open, setOpen] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -36,6 +39,7 @@ export default function History({ active, onAuthLoss }) {
     try {
       const { session } = await api.getSession(id);
       setOpen(session);
+      setTab('matchups');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
       onAuthLoss?.(err);
@@ -73,7 +77,39 @@ export default function History({ active, onAuthLoss }) {
           </p>
         </div>
         <div className="card">
-          <MatchupView result={open.result} players={open.players} />
+          {/* Standings only exist for a night somebody actually scored. */}
+          {open.scores && (
+            <div className="segmented" style={{ marginBottom: 12 }}>
+              {[
+                { value: 'matchups', label: 'matchups & scores' },
+                { value: 'standings', label: 'standings' },
+              ].map((opt) => (
+                <button
+                  key={opt.value}
+                  className={tab === opt.value ? 'active' : ''}
+                  aria-pressed={tab === opt.value}
+                  onClick={() => setTab(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {open.scores && tab === 'standings' ? (
+            <Standings
+              result={open.result}
+              players={open.players}
+              scores={open.scores}
+              rule={settings?.scoreRanking ?? DEFAULT_RANKING_RULE}
+            />
+          ) : (
+            <MatchupView
+              result={open.result}
+              players={open.players}
+              scores={open.scores ?? undefined}
+            />
+          )}
         </div>
       </>
     );
@@ -96,7 +132,10 @@ export default function History({ active, onAuthLoss }) {
           <div key={session.id} style={{ display: 'flex', gap: 8, alignItems: 'stretch' }}>
             <button className="history-item" onClick={() => view(session.id)}>
               <span className="history-meta">
-                <span className="history-label">{session.label}</span>
+                <span className="history-label">
+                  {session.label}
+                  {session.scored && <span className="tag preset">scored</span>}
+                </span>
                 <span className="history-sub">
                   {session.instruction || new Date(session.createdAt).toLocaleString()}
                 </span>

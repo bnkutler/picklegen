@@ -1,6 +1,8 @@
-import { listMembers, saveSession, listSessions, getSession, deleteSession } from '../db.js';
+import { listMembers, getSettings, saveSession, listSessions, getSession, deleteSession } from '../db.js';
 import { generateMatchups } from '../engine/pairing.js';
 import { randomSeed } from '../engine/rng.js';
+
+const STRENGTHS = ['low', 'medium', 'high'];
 
 export default async function sessionRoutes(app) {
   /**
@@ -26,20 +28,38 @@ export default async function sessionRoutes(app) {
     if (players.length !== presentPlayerIds.length) {
       return reply.code(400).send({ error: 'some selected players are no longer on the roster.' });
     }
+    // Ranks are numbered per roster, so a #1 from one list and a #1 from
+    // another would be treated as equals. Refuse rather than pair nonsense.
+    if (new Set(players.map((p) => p.rosterId)).size > 1) {
+      return reply.code(400).send({ error: 'everyone playing has to come from the same roster.' });
+    }
+
+    // The plan names a rank strength; the club's settings say what that means
+    // in players. Resolving here (not on the client) keeps the two in step,
+    // and the resolved plan is what gets saved, so history replays honestly
+    // even if the settings change later.
+    const settings = await getSettings();
+    const strength = STRENGTHS.includes(plan.rankStrength) ? plan.rankStrength : 'medium';
+    const resolvedPlan = {
+      ...plan,
+      rankStrength: strength,
+      rankGroupSize: settings.rankStrength.groups[strength],
+    };
 
     const usedSeed = Number.isInteger(seed) ? seed >>> 0 : randomSeed();
-    const result = generateMatchups({ plan, players, seed: usedSeed });
+    const result = generateMatchups({ plan: resolvedPlan, players, seed: usedSeed });
 
     return {
       result,
       seed: usedSeed,
+      plan: resolvedPlan,
       players: players.map((p) => ({ id: p.id, name: p.name, gender: p.gender, rank: p.rank })),
     };
   });
 
   /** Save a generated set of matchups so it shows up in history. */
   app.post('/api/sessions', async (request, reply) => {
-    const { label, instruction, plan, players, result, seed } = request.body ?? {};
+    const { label, instruction, plan, players, result, seed, scores } = request.body ?? {};
 
     const invalid = validatePlan(plan);
     if (invalid) return reply.code(400).send({ error: invalid });
@@ -57,6 +77,9 @@ export default async function sessionRoutes(app) {
       plan,
       players,
       result,
+      // Scores are optional -- a session saved before anyone played is still
+      // worth keeping, and an unscored night has none.
+      scores: scores && typeof scores === 'object' && Object.keys(scores).length > 0 ? scores : null,
     });
 
     return reply.code(201).send({ session: saved });

@@ -7,7 +7,7 @@
 // same way the server does, so a pass here means the server will connect too.
 
 import 'dotenv/config';
-import { db, initDb, listMembers, listSessions } from '../db.js';
+import { db, initDb, listMembers, listRosters, listSessions } from '../db.js';
 
 const url = process.env.DATABASE_URL || `file:${process.env.DATABASE_PATH || './data/picklegen.db'}`;
 const remote = url.startsWith('libsql://') || url.startsWith('https://');
@@ -44,10 +44,11 @@ await step('create schema', async () => {
 });
 await step('write + read back', async () => {
   const probe = `__dbcheck_${Date.now()}`;
+  const [roster] = await listRosters();
   await db.execute({
-    sql: `INSERT INTO members (id, name, gender, rank, active, created_at, updated_at)
-          VALUES (?, ?, 'F', 9999, 0, ?, ?)`,
-    args: [probe, probe, new Date().toISOString(), new Date().toISOString()],
+    sql: `INSERT INTO members (id, roster_id, name, gender, rank, active, created_at, updated_at)
+          VALUES (?, ?, ?, 'F', 9999, 0, ?, ?)`,
+    args: [probe, roster?.id ?? null, probe, new Date().toISOString(), new Date().toISOString()],
   });
   const rs = await db.execute({ sql: 'SELECT name FROM members WHERE id = ?', args: [probe] });
   const found = rs.rows[0]?.name === probe;
@@ -60,8 +61,9 @@ await step('transaction (rollback safe)', async () => {
   await tx.rollback();
 });
 
-const [members, sessions] = [await listMembers(), await listSessions()];
+const [rosters, members, sessions] = [await listRosters(), await listMembers(), await listSessions()];
 console.log(`\n✓ database is reachable and writable`);
-console.log(`  roster:  ${members.length} member${members.length === 1 ? '' : 's'}`);
+console.log(`  rosters: ${rosters.length} (${rosters.map((r) => r.name).join(', ') || 'none'})`);
+console.log(`  players: ${members.length} across all rosters`);
 console.log(`  history: ${sessions.length} saved session${sessions.length === 1 ? '' : 's'}\n`);
 process.exit(0);

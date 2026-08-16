@@ -14,9 +14,10 @@ import {
   isAuthenticated,
   requireAuth,
 } from './auth.js';
-import { initDb } from './db.js';
+import { initDb, getSettings } from './db.js';
 import rosterRoutes from './routes/roster.js';
 import sessionRoutes from './routes/sessions.js';
+import settingsRoutes from './routes/settings.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const distDir = join(here, '..', 'dist');
@@ -99,7 +100,21 @@ app.post('/api/logout', async (_request, reply) => {
   return { ok: true };
 });
 
-app.get('/api/me', async (request) => ({ authenticated: isAuthenticated(request) }));
+// The club name comes back unauthenticated so the sign-in screen can show
+// whose club this is before anyone has signed in.
+//
+// This is also the health check path, so a database hiccup must not read as a
+// dead service and get the instance restarted: fall back to no club name and
+// still answer 200.
+app.get('/api/me', async (request) => {
+  let clubName = null;
+  try {
+    clubName = (await getSettings()).clubName;
+  } catch (err) {
+    app.log.warn(`could not read settings for /api/me: ${err.message}`);
+  }
+  return { authenticated: isAuthenticated(request), clubName };
+});
 
 // ---------------------------------------------------------------------------
 // Everything else under /api requires the shared login
@@ -109,6 +124,7 @@ await app.register(async (instance) => {
   instance.addHook('preHandler', requireAuth);
   await instance.register(rosterRoutes);
   await instance.register(sessionRoutes);
+  await instance.register(settingsRoutes);
 });
 
 // ---------------------------------------------------------------------------

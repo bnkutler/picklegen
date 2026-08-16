@@ -6,8 +6,9 @@
 // Design: a single pluggable weighted cost function scores a candidate round,
 // and a seeded hill-climb searches for a low-cost assignment. There is no
 // separate code path per mode -- "gendered", "mixed", "ranked" and
-// repeat-avoidance are all cost terms that switch on or off via their weights,
-// so several constraints can be active at once without combinatorial branching.
+// repeat-partner avoidance are all cost terms that switch on or off via their
+// weights, so several constraints can be active at once without combinatorial
+// branching.
 //
 // Two things are deliberately NOT cost terms, because they are hard rules:
 //   * Sit-out fairness. Sit-outs are drawn strictly from the pool of players
@@ -15,18 +16,57 @@
 //     everyone present has sat once. That is an invariant, not a preference.
 //   * Locked groups. Those players are frozen into their slots before the
 //     search starts, so the search cannot move them at all.
+//
+// RANK STRENGTH
+// -------------
+// A ranked round draws its courts from rank groups of `plan.rankGroupSize`
+// players. A group size of 4 is the tightest possible: the four best players
+// must play each other, then the next four, and so on. A larger group loosens
+// that -- with 8, the top eight are free to form either of the two courts
+// between them, which is what gives later rounds room to hand people a new
+// partner without pulling anyone far out of their rank band.
+//
+// The rule is expressed as a sliding window rather than fixed blocks: a court
+// costs nothing as long as its four players fall inside SOME window of
+// `rankGroupSize` consecutive rank positions. With a size of 4 that admits only
+// the exact blocks 1-4, 5-8, ...; with 8 it admits anything within eight
+// places of everyone else on the court.
+//
+// Positions are counted within a player's OWN gender list, among the players
+// on court this round -- the roster ranks men and women separately, so the
+// women's #3 and the men's #3 both sit at position 2 and are treated as
+// comparable. That makes one formula serve gendered and mixed rounds alike.
+//
+// SUBSEQUENT ROUNDS
+// -----------------
+// Rank groups are recomputed every round from whoever is actually playing that
+// round, so sit-outs shift the bands rather than leaving holes in them. Within
+// a band the engine avoids handing anyone a partner they have already had, but
+// it does NOT avoid rematching opponents: keeping people in their rank band
+// matters more than facing a new pair, and refusing rematches is what used to
+// drag later rounds away from their bands. Repeat opponents are still counted
+// and reported, just not penalised.
 
 import { makeRng, shuffle } from './rng.js';
 
 // Cost weights. Higher = more important. Tuning these changes the engine's
 // priorities without touching any of the logic below.
+//
+// The gaps between them are deliberate: gender composition outranks any
+// realistic pile-up of rank-window costs, and one position outside the rank
+// window outranks several repeated partnerships. So the tiers hold no matter
+// how many smaller problems accumulate.
 export const WEIGHTS = {
-  gender: 1000, // wrong court composition / wrong team composition
+  gender: 100000, // wrong court composition / wrong team composition
+  rankWindow: 1000, // per rank position a court reaches outside its rank group
   repeatPartner: 120, // playing with the same partner again
-  repeatOpponent: 12, // playing against the same opponent again
-  rankSpread: 3, // per rank-position of spread within a court
-  teamImbalance: 6, // per rank-position of difference between the two teams
+  teamImbalance: 6, // per rank position of difference between the two teams
 };
+
+/** Tightest meaningful rank group: one court's worth of players. */
+export const MIN_RANK_GROUP = 4;
+/** Used when a plan doesn't say. Two courts' worth -- tight, but not rigid. */
+export const DEFAULT_RANK_GROUP = 8;
 
 const TEAM_SPLITS = [
   [[0, 1], [2, 3]],
@@ -38,12 +78,13 @@ const pairKey = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
 
 /**
  * @param {object} args
- * @param {object} args.plan    { courts, rounds: [{index, type, ranked}], lockedGroups: [...] }
+ * @param {object} args.plan    { courts, rankGroupSize, rounds: [{index, type, ranked}], lockedGroups: [...] }
  * @param {Array}  args.players present players: [{ id, name, gender: 'M'|'F', rank }]
  * @param {number} args.seed
  */
 export function generateMatchups({ plan, players, seed = 1 }) {
   const rng = makeRng(seed);
+  const groupSize = resolveRankGroup(plan.rankGroupSize);
   // Notes that aren't tied to a round, e.g. "not enough players for a match".
   const notes = [];
   // Round-specific problems, collected as {round, key, message} so identical
@@ -74,23 +115,51 @@ export function generateMatchups({ plan, players, seed = 1 }) {
 
   const rounds = [];
   for (const spec of plan.rounds) {
-    const round = buildRound({ spec, roster, courtCount, plan, state, rng, issues });
+    const round = buildRound({ spec, roster, courtCount, plan, state, rng, issues, groupSize });
     rounds.push(round);
     commitRound(state, round);
   }
 
   return {
     seed,
+    rankGroupSize: groupSize,
     rounds,
     diagnostics: buildDiagnostics(notes, issues, state, roster),
   };
+}
+
+/** A rank group is at least one court, and a whole number. */
+export function resolveRankGroup(value) {
+  const n = Math.floor(Number(value));
+  if (!Number.isFinite(n) || n < MIN_RANK_GROUP) return DEFAULT_RANK_GROUP;
+  return n;
+}
+
+/**
+ * Each player's 0-based standing among the players on court this round,
+ * counted within their own gender list. The roster ranks men and women
+ * separately, so raw ranks from the two lists aren't comparable -- positions
+ * are, which lets one rank-window rule cover gendered and mixed rounds alike.
+ */
+function rankPositions(playing) {
+  const lists = new Map();
+  for (const p of playing) {
+    if (!lists.has(p.gender)) lists.set(p.gender, []);
+    lists.get(p.gender).push(p);
+  }
+  const positions = new Map();
+  for (const list of lists.values()) {
+    list.sort((a, b) => a.rank - b.rank);
+    list.forEach((p, i) => positions.set(p.id, i));
+  }
+  return positions;
 }
 
 // ---------------------------------------------------------------------------
 // One round
 // ---------------------------------------------------------------------------
 
-function buildRound({ spec, roster, courtCount, plan, state, rng, issues }) {
+function buildRound({ spec, roster, courtCount, plan, state, rng, issues, groupSize }) {
   if (courtCount === 0) {
     return {
       index: spec.index,
@@ -119,8 +188,9 @@ function buildRound({ spec, roster, courtCount, plan, state, rng, issues }) {
 
   // Try several fairness-legal sit-out sets and keep whichever produces the
   // cheapest round. This is what lets a gendered round pick sit-outs that leave
-  // the remaining players divisible into single-gender courts.
-  const CANDIDATES = 6;
+  // the remaining players divisible into single-gender courts -- and, in a
+  // ranked round, sit-outs that leave the rest sitting in clean rank groups.
+  const CANDIDATES = 8;
   let best = null;
   for (let attempt = 0; attempt < CANDIDATES; attempt++) {
     const sitting = pickSitOuts(eligibleToSit, Math.max(0, sitCount), state, rng);
@@ -128,7 +198,10 @@ function buildRound({ spec, roster, courtCount, plan, state, rng, issues }) {
     const playing = roster.filter((p) => !sittingIds.has(p.id));
     if (playing.length !== capacity) continue;
 
-    const candidate = assignCourts({ playing, courtCount, spec, state, locks, rng });
+    // Rank groups are drawn from this round's players only, so whoever is
+    // sitting doesn't leave a gap in the middle of a band.
+    const ctx = { positions: rankPositions(playing), groupSize };
+    const candidate = assignCourts({ playing, courtCount, spec, state, locks, rng, ctx });
     if (!best || candidate.cost < best.cost) {
       best = { ...candidate, sitting };
     }
@@ -140,7 +213,8 @@ function buildRound({ spec, roster, courtCount, plan, state, rng, issues }) {
     const sitting = eligibleToSit.slice(0, Math.max(0, sitCount));
     const sittingIds = new Set(sitting.map((p) => p.id));
     const playing = roster.filter((p) => !sittingIds.has(p.id));
-    best = { ...assignCourts({ playing, courtCount, spec, state, locks, rng }), sitting };
+    const ctx = { positions: rankPositions(playing), groupSize };
+    best = { ...assignCourts({ playing, courtCount, spec, state, locks, rng, ctx }), sitting };
   }
 
   for (const p of best.sitting) {
@@ -244,7 +318,7 @@ function resolveLocks({ spec, plan, byId, courtCount, issues }) {
 // Court assignment + local search
 // ---------------------------------------------------------------------------
 
-function assignCourts({ playing, courtCount, spec, state, locks, rng }) {
+function assignCourts({ playing, courtCount, spec, state, locks, rng, ctx }) {
   const total = courtCount * 4;
   const slots = new Array(total).fill(null);
   const frozen = new Array(total).fill(false);
@@ -272,16 +346,29 @@ function assignCourts({ playing, courtCount, spec, state, locks, rng }) {
     }
   }
 
-  // Fill the rest. For a ranked round, seed the search with players in rank
-  // order so courts start out rank-grouped -- a random start leaves the
-  // hill-climb stuck in local optima, because swapping any single player
-  // between two courts usually makes the spread worse before it gets better.
+  // Fill the rest. For a ranked round, seed the search in rank order so courts
+  // start out already grouped -- a random start leaves the hill-climb stuck in
+  // local optima, because swapping any single player between two courts
+  // usually makes the grouping worse before it gets better.
+  //
+  // A gendered round sorts by gender first, so each block of four is one
+  // gender and four adjacent ranks at the same time. Anything else interleaves
+  // the two lists (women's #1, men's #1, women's #2, ...) so each block of
+  // four is two women and two men of comparable standing -- the shape a mixed
+  // court wants.
+  //
   // The jitter keeps "regenerate" from returning an identical round; anything
   // it breaks, the search below repairs.
   const freePlayers = playing.filter((p) => !placed.has(p.id));
+  const posOf = (p) => ctx.positions.get(p.id) ?? 0;
   let free;
   if (spec.ranked) {
-    free = freePlayers.slice().sort((a, b) => a.rank - b.rank);
+    free = freePlayers.slice().sort((a, b) => {
+      if (spec.type === 'gendered' && a.gender !== b.gender) return a.gender < b.gender ? -1 : 1;
+      const byPosition = posOf(a) - posOf(b);
+      if (byPosition !== 0) return byPosition;
+      return a.gender < b.gender ? -1 : 1;
+    });
     const jitters = Math.max(2, Math.floor(free.length / 3));
     for (let i = 0; i < jitters; i++) {
       const a = Math.floor(rng() * free.length);
@@ -296,7 +383,7 @@ function assignCourts({ playing, courtCount, spec, state, locks, rng }) {
     if (slots[i] === null) slots[i] = free[cursor++];
   }
 
-  const evaluate = (arr) => totalCost(arr, courtCount, spec, state, teamLocks);
+  const evaluate = (arr) => totalCost(arr, courtCount, spec, state, teamLocks, ctx);
 
   let current = slots.slice();
   let currentCost = evaluate(current);
@@ -330,7 +417,7 @@ function assignCourts({ playing, courtCount, spec, state, locks, rng }) {
   const courts = [];
   for (let c = 0; c < courtCount; c++) {
     const four = best.slice(c * 4, c * 4 + 4);
-    const split = chooseTeams(four, spec, teamLocks, state);
+    const split = chooseTeams(four, spec, teamLocks, state, ctx);
     const rankA = split.teamA.reduce((s, p) => s + p.rank, 0) / 2;
     const rankB = split.teamB.reduce((s, p) => s + p.rank, 0) / 2;
     courts.push({
@@ -369,15 +456,15 @@ function meetsGenderRule(court, spec) {
   return ['all-men', 'all-women'].includes(court.meta.composition);
 }
 
-function totalCost(slots, courtCount, spec, state, teamLocks) {
+function totalCost(slots, courtCount, spec, state, teamLocks, ctx) {
   let cost = 0;
   for (let c = 0; c < courtCount; c++) {
-    cost += courtCost(slots.slice(c * 4, c * 4 + 4), spec, state, teamLocks);
+    cost += courtCost(slots.slice(c * 4, c * 4 + 4), spec, state, teamLocks, ctx);
   }
   return cost;
 }
 
-function courtCost(four, spec, state, teamLocks) {
+function courtCost(four, spec, state, teamLocks, ctx) {
   let cost = 0;
 
   // Court composition. "gendered" means all four players share a gender.
@@ -386,17 +473,19 @@ function courtCost(four, spec, state, teamLocks) {
     cost += Math.min(men, 4 - men) * WEIGHTS.gender;
   }
 
-  // Ranked rounds: pull players of similar rank onto the same court.
+  // Rank strength. Free as long as the four fit inside some window of
+  // `groupSize` consecutive rank positions; charged per position beyond it.
   if (spec.ranked) {
-    const ranks = four.map((p) => p.rank);
-    cost += (Math.max(...ranks) - Math.min(...ranks)) * WEIGHTS.rankSpread;
+    const positions = four.map((p) => ctx.positions.get(p.id) ?? 0);
+    const spread = Math.max(...positions) - Math.min(...positions);
+    cost += Math.max(0, spread - (ctx.groupSize - 1)) * WEIGHTS.rankWindow;
   }
 
   // Everything that depends on *which* two players pair up is decided inside
   // chooseTeams, including repeat costs -- otherwise a court whose four players
   // are fixed (a preset) would pick the same split every round, handing those
   // players the identical partner each time.
-  cost += chooseTeams(four, spec, teamLocks, state).cost;
+  cost += chooseTeams(four, spec, teamLocks, state, ctx).cost;
   return cost;
 }
 
@@ -409,11 +498,13 @@ function courtCost(four, spec, state, teamLocks) {
  * satisfies "similar-rank teammates" and "balanced teams" at the same time:
  * the court is rank-homogeneous, and the split within it is rank-balanced.
  *
- * Repeat costs are scored here too, so that when the same four players share a
- * court across several rounds -- a preset matchup -- the partnerships rotate
- * instead of repeating.
+ * Repeat-partner cost is scored here too, so that when the same four players
+ * share a court across several rounds -- a preset matchup, or a tight rank
+ * group -- the partnerships rotate instead of repeating. Facing the same
+ * opponents again carries no cost: rematches are the price of keeping people
+ * in their rank band, and the band is what the admin asked for.
  */
-function chooseTeams(four, spec, teamLocks, state) {
+function chooseTeams(four, spec, teamLocks, state, ctx) {
   let best = null;
   for (const [ia, ib] of TEAM_SPLITS) {
     const teamA = [four[ia[0]], four[ia[1]]];
@@ -427,19 +518,15 @@ function chooseTeams(four, spec, teamLocks, state) {
       cost += teamB[0].gender === teamB[1].gender ? WEIGHTS.gender : 0;
     }
     if (spec.ranked) {
-      const diff = Math.abs(
-        teamA[0].rank + teamA[1].rank - teamB[0].rank - teamB[1].rank,
-      );
+      // Compared by rank position, not raw rank, so a mixed team's man and
+      // woman are weighed against their own lists rather than each other's.
+      const pos = (p) => ctx.positions.get(p.id) ?? 0;
+      const diff = Math.abs(pos(teamA[0]) + pos(teamA[1]) - pos(teamB[0]) - pos(teamB[1]));
       cost += diff * WEIGHTS.teamImbalance;
     }
 
     cost += repeatCost(teamA[0], teamA[1], state.partner, WEIGHTS.repeatPartner);
     cost += repeatCost(teamB[0], teamB[1], state.partner, WEIGHTS.repeatPartner);
-    for (const a of teamA) {
-      for (const b of teamB) {
-        cost += repeatCost(a, b, state.opponent, WEIGHTS.repeatOpponent);
-      }
-    }
 
     if (!best || cost < best.cost) best = { teamA, teamB, cost };
   }

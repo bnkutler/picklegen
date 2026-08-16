@@ -42,12 +42,21 @@ export const api = {
   login: (username, password) => request('/api/login', { method: 'POST', body: { username, password } }),
   logout: () => request('/api/logout', { method: 'POST' }),
 
+  // Every roster call answers with the same { rosters, members } snapshot, so
+  // the client never has to stitch a mutation into its own copy of the data.
   getRoster: () => request('/api/roster'),
+  addRoster: (body) => request('/api/rosters', { method: 'POST', body }),
+  renameRoster: (id, name) => request(`/api/rosters/${id}`, { method: 'PATCH', body: { name } }),
+  removeRoster: (id) => request(`/api/rosters/${id}`, { method: 'DELETE' }),
+
   addMember: (member) => request('/api/roster', { method: 'POST', body: member }),
   updateMember: (id, patch) => request(`/api/roster/${id}`, { method: 'PATCH', body: patch }),
   removeMember: (id) => request(`/api/roster/${id}`, { method: 'DELETE' }),
-  reorderRoster: (gender, orderedIds) =>
-    request('/api/roster/order', { method: 'PUT', body: { gender, orderedIds } }),
+  reorderRoster: (rosterId, gender, orderedIds) =>
+    request('/api/roster/order', { method: 'PUT', body: { rosterId, gender, orderedIds } }),
+
+  getSettings: () => request('/api/settings'),
+  saveSettings: (patch) => request('/api/settings', { method: 'PUT', body: patch }),
 
   generate: (payload) => request('/api/generate', { method: 'POST', body: payload }),
 

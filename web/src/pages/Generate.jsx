@@ -1,6 +1,9 @@
 import { useState, useMemo, useRef } from 'react';
 import { api } from '../api.js';
 import MatchupView from '../components/MatchupView.jsx';
+import Standings from '../components/Standings.jsx';
+import InfoTip from '../components/InfoTip.jsx';
+import { scoreProgress, DEFAULT_RANKING_RULE } from '../lib/standings.js';
 
 let presetCounter = 0;
 const newPreset = () => ({
@@ -18,18 +21,36 @@ const GROUPS = [
 const presetPlayerIds = (p) => [...p.teamA, ...p.teamB].filter(Boolean);
 const presetComplete = (p) => presetPlayerIds(p).length === 4;
 
+const STRENGTHS = ['low', 'medium', 'high'];
+
 // State lives in App so it survives switching tabs; this component drives it.
-export default function Generate({ roster, state, setState, onAuthLoss }) {
-  const { courts, presentIds, presets, rounds, search, generated, saved } = state;
+export default function Generate({ rosters, members, settings, state, setState, onAuthLoss }) {
+  const { rosterId, courts, rankStrength, presentIds, presets, rounds, search, generated, saved } =
+    state;
+  const { scoreMode, locked, scores, ended } = state;
   const set = (patch) => setState((s) => ({ ...s, ...patch }));
 
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const resultRef = useRef(null);
 
+  // Only one roster is in play at a time: ranks are numbered per roster, so
+  // mixing two lists would treat two different #1s as equals.
+  const roster = useMemo(
+    () => members.filter((m) => m.rosterId === rosterId),
+    [members, rosterId],
+  );
+
   const present = useMemo(
     () => roster.filter((m) => presentIds.includes(m.id)),
     [roster, presentIds],
+  );
+
+  const groupSize = settings?.rankStrength?.groups?.[rankStrength] ?? null;
+
+  const progress = useMemo(
+    () => (generated ? scoreProgress(generated.result, scores) : { entered: 0, total: 0 }),
+    [generated, scores],
   );
 
   const visible = useMemo(() => {
@@ -80,9 +101,16 @@ export default function Generate({ roster, state, setState, onAuthLoss }) {
     set({ presets: presets.map((p, j) => (j === index ? { ...p, ...patch } : p)) });
   }
 
+  function setScore(key, entry) {
+    setState((s) => ({ ...s, scores: { ...s.scores, [key]: entry } }));
+  }
+
   function buildPlan() {
     return {
       courts,
+      // The label travels; the server turns it into a group size using the
+      // club's settings, so the two can't drift apart.
+      rankStrength,
       rounds: rounds.map((r, i) => ({ index: i + 1, type: r.type, ranked: r.ranked })),
       lockedGroups: presets
         .filter((p) => presetComplete(p) && p.rounds.length > 0)
@@ -96,11 +124,13 @@ export default function Generate({ roster, state, setState, onAuthLoss }) {
   }
 
   async function generate() {
+    if (locked) return;
     setBusy('generate');
     setError('');
     try {
       const res = await api.generate({ plan: buildPlan(), presentPlayerIds: presentIds });
-      set({ generated: res, saved: false });
+      // New matchups mean the old scores describe matches that no longer exist.
+      set({ generated: res, saved: false, scores: {}, ended: false });
       requestAnimationFrame(() =>
         resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
       );
@@ -122,11 +152,13 @@ export default function Generate({ roster, state, setState, onAuthLoss }) {
           month: 'short',
           day: 'numeric',
         }),
-        instruction: describePlan(courts, rounds, presets),
-        plan: buildPlan(),
+        instruction: describePlan(courts, rounds, presets, rankStrength),
+        // The plan the server actually ran, with the rank group resolved.
+        plan: generated.plan ?? buildPlan(),
         players: generated.players,
         result: generated.result,
         seed: generated.seed,
+        scores,
       });
       set({ saved: true });
     } catch (err) {
@@ -144,25 +176,60 @@ export default function Generate({ roster, state, setState, onAuthLoss }) {
         {error && <div className="msg msg-error">{error}</div>}
 
         <section className="card">
-          <div className="card-head">
-            <h2>courts available</h2>
-          </div>
-          <div className="stepper">
-            <button
-              className="btn-secondary"
-              onClick={() => set({ courts: Math.max(1, courts - 1) })}
-              aria-label="one fewer court"
-            >
-              −
-            </button>
-            <span className="stepper-value">{courts}</span>
-            <button
-              className="btn-secondary"
-              onClick={() => set({ courts: Math.min(20, courts + 1) })}
-              aria-label="one more court"
-            >
-              +
-            </button>
+          <div className="setup-grid">
+            <div>
+              <h2>courts available</h2>
+              <div className="stepper">
+                <button
+                  className="btn-secondary"
+                  onClick={() => set({ courts: Math.max(1, courts - 1) })}
+                  aria-label="one fewer court"
+                >
+                  −
+                </button>
+                <span className="stepper-value">{courts}</span>
+                <button
+                  className="btn-secondary"
+                  onClick={() => set({ courts: Math.min(20, courts + 1) })}
+                  aria-label="one more court"
+                >
+                  +
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <h2>
+                <label htmlFor="rank-strength" style={{ margin: 0, font: 'inherit', color: 'inherit' }}>
+                  rank strength
+                </label>
+                <InfoTip label="rank strength">
+                  a ranked round draws each court from a group of players standing near each other
+                  in the rankings.
+                  {groupSize ? ` right now that group is ${groupSize} players.` : ''} tighter groups
+                  mean closer matches; looser ones give people more variety in partners.
+                </InfoTip>
+              </h2>
+              <div className="strength-control">
+                <input
+                  id="rank-strength"
+                  className="slider"
+                  type="range"
+                  min="0"
+                  max="2"
+                  step="1"
+                  value={STRENGTHS.indexOf(rankStrength)}
+                  onChange={(e) => set({ rankStrength: STRENGTHS[Number(e.target.value)] })}
+                />
+                <div className="slider-scale" aria-hidden="true">
+                  {STRENGTHS.map((s) => (
+                    <span key={s} className={s === rankStrength ? 'on' : ''}>
+                      {s}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -172,8 +239,30 @@ export default function Generate({ roster, state, setState, onAuthLoss }) {
             <span className="count-badge">{present.length} checked in</span>
           </div>
 
+          {rosters.length > 1 && (
+            <div className="field">
+              <label htmlFor="roster-pick">pick from</label>
+              <select
+                id="roster-pick"
+                value={rosterId ?? ''}
+                onChange={(e) =>
+                  // A different roster is a different set of people and a
+                  // different ranking, so the check-ins and presets can't carry
+                  // over.
+                  set({ rosterId: e.target.value, presentIds: [], presets: [], search: '' })
+                }
+              >
+                {rosters.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           {roster.length === 0 ? (
-            <p className="empty">no members yet — add players on the club roster tab first.</p>
+            <p className="empty">no players in this roster — add some on the club rosters tab first.</p>
           ) : (
             <>
               <div className="btn-row" style={{ marginBottom: 9 }}>
@@ -380,7 +469,12 @@ export default function Generate({ roster, state, setState, onAuthLoss }) {
           ) : (
             <>
               <div className="btn-row" style={{ marginBottom: 12 }}>
-                <button className="btn-secondary" onClick={generate} disabled={busy === 'generate'}>
+                <button
+                  className="btn-secondary"
+                  onClick={generate}
+                  disabled={busy === 'generate' || locked}
+                  title={locked ? 'matchups are locked — unlock to reshuffle' : undefined}
+                >
                   {busy === 'generate' ? 'reshuffling…' : '↻ regenerate'}
                 </button>
                 <button className="btn-primary" onClick={save} disabled={busy === 'save' || saved}>
@@ -389,7 +483,65 @@ export default function Generate({ roster, state, setState, onAuthLoss }) {
                 <button className="btn-secondary" onClick={() => window.print()}>
                   print
                 </button>
+                <button
+                  className={scoreMode ? 'btn-primary' : 'btn-secondary'}
+                  aria-pressed={scoreMode}
+                  onClick={() =>
+                    // Entering score mode locks by default: the whole point is
+                    // that a stray tap on regenerate can't wipe the night.
+                    set(
+                      scoreMode
+                        ? { scoreMode: false, locked: false, ended: false }
+                        : { scoreMode: true, locked: true },
+                    )
+                  }
+                >
+                  {scoreMode ? '✓ score mode' : 'score mode'}
+                </button>
               </div>
+
+              {scoreMode && (
+                <div className="score-bar">
+                  <button
+                    className="btn-secondary btn-sm"
+                    aria-pressed={locked}
+                    onClick={() => set({ locked: !locked })}
+                  >
+                    {/* filled = shut, hollow = open; the label carries the meaning */}
+                    <span className="lock-mark" aria-hidden="true">
+                      {locked ? '■' : '□'}
+                    </span>
+                    {locked ? 'matchups locked' : 'matchups unlocked'}
+                  </button>
+                  <span className="score-progress">
+                    {progress.entered} of {progress.total} scored
+                  </span>
+                  <div className="btn-row" style={{ marginLeft: 'auto' }}>
+                    {progress.entered > 0 && (
+                      <button
+                        className="btn-ghost btn-sm"
+                        onClick={() => {
+                          if (confirm('clear every score entered so far?')) {
+                            set({ scores: {}, ended: false });
+                          }
+                        }}
+                      >
+                        clear scores
+                      </button>
+                    )}
+                    <button
+                      className="btn-primary btn-sm"
+                      onClick={() => set({ ended: !ended })}
+                      disabled={!ended && progress.entered === 0}
+                      title={
+                        progress.entered === 0 ? 'enter at least one score first' : undefined
+                      }
+                    >
+                      {ended ? '← back to scoring' : 'end practice'}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {generated.result.diagnostics.notes.length > 0 && (
                 <div className="msg msg-note">
@@ -402,13 +554,29 @@ export default function Generate({ roster, state, setState, onAuthLoss }) {
                 </div>
               )}
 
-              <MatchupView result={generated.result} players={generated.players} />
+              {ended ? (
+                <Standings
+                  result={generated.result}
+                  players={generated.players}
+                  scores={scores}
+                  rule={settings?.scoreRanking ?? DEFAULT_RANKING_RULE}
+                />
+              ) : (
+                <>
+                  <MatchupView
+                    result={generated.result}
+                    players={generated.players}
+                    scores={scoreMode ? scores : undefined}
+                    onScore={scoreMode ? setScore : undefined}
+                  />
 
-              <p className="hint" style={{ marginTop: 4 }}>
-                {generated.result.diagnostics.repeatPartners === 0
-                  ? 'no repeated partners across the session.'
-                  : `${generated.result.diagnostics.repeatPartners} repeated partnership(s) — unavoidable with this many rounds.`}
-              </p>
+                  <p className="hint" style={{ marginTop: 4 }}>
+                    {generated.result.diagnostics.repeatPartners === 0
+                      ? 'no repeated partners across the session.'
+                      : `${generated.result.diagnostics.repeatPartners} repeated partnership(s) — unavoidable with this many rounds.`}
+                  </p>
+                </>
+              )}
             </>
           )}
         </section>
@@ -576,7 +744,7 @@ function Segmented({ value, options, onChange }) {
 }
 
 /** Human-readable summary stored alongside a saved session. */
-function describePlan(courts, rounds, presets) {
+function describePlan(courts, rounds, presets, rankStrength) {
   const parts = [`${courts} court${courts === 1 ? '' : 's'}`];
   const grouped = [];
   for (const round of rounds) {
@@ -586,6 +754,7 @@ function describePlan(courts, rounds, presets) {
     else grouped.push({ label, count: 1 });
   }
   parts.push(grouped.map((g) => `${g.count} ${g.label}`).join(', then '));
+  if (rounds.some((r) => r.ranked)) parts.push(`${rankStrength} rank strength`);
   if (presets.length > 0) {
     parts.push(`${presets.length} preset${presets.length === 1 ? '' : 's'}`);
   }
