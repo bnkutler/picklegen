@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { api } from '../api.js';
+import ConfirmButton from '../components/ConfirmButton.jsx';
 import MatchupView from '../components/MatchupView.jsx';
 import Standings from '../components/Standings.jsx';
 import { DEFAULT_RANKING_RULE } from '../lib/standings.js';
@@ -48,7 +49,6 @@ export default function History({ active, settings, onAuthLoss }) {
   }
 
   async function remove(session) {
-    if (!confirm(`delete the matchups from ${session.label}?`)) return;
     setError('');
     try {
       await api.deleteSession(session.id);
@@ -142,14 +142,15 @@ export default function History({ active, settings, onAuthLoss }) {
               </span>
               <span aria-hidden="true">›</span>
             </button>
-            <button
+            <ConfirmButton
               className="btn-danger btn-sm"
               style={{ marginBottom: 8 }}
-              onClick={() => remove(session)}
+              question={`delete ${session.label}?`}
+              onConfirm={() => remove(session)}
               aria-label={`delete ${session.label}`}
             >
               ✕
-            </button>
+            </ConfirmButton>
           </div>
         ))
       )}

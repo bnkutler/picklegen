@@ -12,6 +12,7 @@ export default async function sessionRoutes(app) {
    * regenerate doesn't litter the history with discarded attempts.
    */
   app.post('/api/generate', async (request, reply) => {
+    const clubId = request.club.id;
     const { plan, presentPlayerIds, seed } = request.body ?? {};
 
     const invalid = validatePlan(plan);
@@ -21,7 +22,9 @@ export default async function sessionRoutes(app) {
       return reply.code(400).send({ error: 'select who is playing today first.' });
     }
 
-    const roster = await listMembers();
+    // Scoped to the caller's club, so an id from another club simply is not
+    // in the map and falls out as "no longer on the roster" below.
+    const roster = await listMembers(clubId);
     const byId = new Map(roster.map((m) => [m.id, m]));
     const players = presentPlayerIds.map((id) => byId.get(id)).filter(Boolean);
 
@@ -38,7 +41,7 @@ export default async function sessionRoutes(app) {
     // in players. Resolving here (not on the client) keeps the two in step,
     // and the resolved plan is what gets saved, so history replays honestly
     // even if the settings change later.
-    const settings = await getSettings();
+    const settings = await getSettings(clubId);
     const strength = STRENGTHS.includes(plan.rankStrength) ? plan.rankStrength : 'medium';
     const resolvedPlan = {
       ...plan,
@@ -70,7 +73,7 @@ export default async function sessionRoutes(app) {
       return reply.code(400).send({ error: 'nothing to save — no players recorded.' });
     }
 
-    const saved = await saveSession({
+    const saved = await saveSession(request.club.id, {
       label: (typeof label === 'string' && label.trim()) || defaultLabel(),
       instruction: typeof instruction === 'string' ? instruction : '',
       seed: Number.isInteger(seed) ? seed : 0,
@@ -85,16 +88,16 @@ export default async function sessionRoutes(app) {
     return reply.code(201).send({ session: saved });
   });
 
-  app.get('/api/sessions', async () => ({ sessions: await listSessions() }));
+  app.get('/api/sessions', async (request) => ({ sessions: await listSessions(request.club.id) }));
 
   app.get('/api/sessions/:id', async (request, reply) => {
-    const session = await getSession(request.params.id);
+    const session = await getSession(request.club.id, request.params.id);
     if (!session) return reply.code(404).send({ error: 'no such saved session.' });
     return { session };
   });
 
   app.delete('/api/sessions/:id', async (request, reply) => {
-    if (!(await deleteSession(request.params.id))) {
+    if (!(await deleteSession(request.club.id, request.params.id))) {
       return reply.code(404).send({ error: 'no such saved session.' });
     }
     return { ok: true };

@@ -42,6 +42,12 @@ export const api = {
   login: (username, password) => request('/api/login', { method: 'POST', body: { username, password } }),
   logout: () => request('/api/logout', { method: 'POST' }),
 
+  // Registering a club signs that browser straight in, so the caller can go
+  // to the app the same way it does after a login.
+  register: (body) => request('/api/clubs', { method: 'POST', body }),
+  changePassword: (currentPassword, newPassword) =>
+    request('/api/password', { method: 'POST', body: { currentPassword, newPassword } }),
+
   // Every roster call answers with the same { rosters, members } snapshot, so
   // the client never has to stitch a mutation into its own copy of the data.
   getRoster: () => request('/api/roster'),

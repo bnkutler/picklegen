@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { api } from './api.js';
 import Login from './pages/Login.jsx';
+import Register from './pages/Register.jsx';
 import Roster from './pages/Roster.jsx';
 import Generate from './pages/Generate.jsx';
 import History from './pages/History.jsx';
@@ -35,6 +36,7 @@ const INITIAL_GENERATOR = {
 
 export default function App() {
   const [authed, setAuthed] = useState(null); // null = still checking
+  const [signedOutScreen, setSignedOutScreen] = useState('login');
   const [tab, setTab] = useState('generate');
   const [rosters, setRosters] = useState([]);
   const [members, setMembers] = useState([]);
@@ -46,6 +48,8 @@ export default function App() {
       .me()
       .then((r) => {
         setAuthed(r.authenticated);
+        // Nothing is known about a club before sign-in, so this only ever
+        // arrives for an authed caller.
         if (r.clubName) setSettings((s) => s ?? { clubName: r.clubName, rankStrength: null });
       })
       .catch(() => setAuthed(false));
@@ -95,14 +99,25 @@ export default function App() {
   async function logout() {
     await api.logout().catch(() => {});
     setAuthed(false);
+    setSignedOutScreen('login');
     setRosters([]);
     setMembers([]);
+    // The club name is tenant identity now -- it must not linger on the
+    // sign-in screen for whoever sits down next.
+    setSettings(null);
     setGenerator(INITIAL_GENERATOR);
   }
 
   if (authed === null) return <div className="empty">loading…</div>;
   if (!authed) {
-    return <Login clubName={settings?.clubName} onSignedIn={() => setAuthed(true)} />;
+    return signedOutScreen === 'register' ? (
+      <Register
+        onRegistered={() => setAuthed(true)}
+        onCancel={() => setSignedOutScreen('login')}
+      />
+    ) : (
+      <Login onSignedIn={() => setAuthed(true)} onRegister={() => setSignedOutScreen('register')} />
+    );
   }
 
   return (

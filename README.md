@@ -1,9 +1,14 @@
 # PickleGen
 
-Weekly matchup generator for the Wisconsin Pickleball Club. Admins sign in with a
-shared login, keep the club roster ranked, tick off who showed up, set the rounds,
-and get matchups they can read courtside on a phone. Monospace type, white, and a
-pickleball-neon accent used only as a fill behind near-black text.
+Weekly matchup generator for pickleball clubs. A club registers itself, its admins
+sign in with one shared login, keep the club roster ranked, tick off who showed up,
+set the rounds, and get matchups they can read courtside on a phone. Monospace
+type, white, and a pickleball-neon accent used only as a fill behind near-black
+text.
+
+**One deployment, many clubs.** Each club is a tenant: its own rosters, saved
+sessions and settings, invisible to every other club. See
+[Multi-tenancy](#multi-tenancy).
 
 **No third-party APIs and no API keys.** Everything runs on your own server, so
 the only recurring cost is hosting.
@@ -15,26 +20,29 @@ the only recurring cost is hosting.
 ```bash
 npm install
 cp .env.example .env
-npm run hash-password          # prints the ADMIN_PASSWORD_HASH line for .env
 ```
 
 Fill in `.env`:
 
 | Variable | What it's for |
 |---|---|
-| `ADMIN_USERNAME` | The username all admins share. |
-| `ADMIN_PASSWORD_HASH` | Output of `npm run hash-password`. The plain password is never stored. |
+| `INVITE_CODE` | One shared code that gates club registration. Anyone who has it can register a club; rotate it by editing this value. |
 | `SESSION_SECRET` | Signs the session cookie. `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` |
 | `DATABASE_PATH` | Local only — where the SQLite file lives. Ignored when `DATABASE_URL` is set. |
 | `DATABASE_URL` | Hosted only — a Turso `libsql://…` URL. Omit for local development. |
 | `DATABASE_AUTH_TOKEN` | Hosted only — the Turso token that goes with `DATABASE_URL`. |
 
+There are no admin credentials in the environment. Each club holds its own login
+in the database, created when it registers.
+
 Then:
 
 ```bash
 npm run dev        # Vite on :5173 proxying the API to :3000
-npm test           # pairing engine tests
+npm test           # pairing engine, multi-tenancy isolation, standings, pdf
 npm run build && npm start   # production: one process serving API + frontend
+npm run db:check                    # is the configured database reachable?
+npm run reset-password -- <user>    # let a locked-out club back in
 ```
 
 ---
@@ -55,10 +63,53 @@ arrows on touch) to reorder within a list. Ordering saves automatically.
 4. **Rounds** — add a round at a time, each set to gendered or mixed, ranked or
    unranked.
 5. **Generate matchups** — results appear on the right. Regenerate reshuffles
-   within the same setup; Save keeps it in History; Print gives a clean sheet.
+   within the same setup; Save keeps it in History; **Download PDF** gives a clean
+   sheet to print or pass around, with the scores on it if the night was scored
+   and blanks to fill in if it wasn't.
 
 **History tab** — every saved session, with the players and rounds exactly as
 they were on the night.
+
+**Settings tab** — club name, rank strength, score-mode ranking, and the club
+password. Changing the password signs every other device out, which is how a club
+removes an admin who has left.
+
+Destructive actions (deleting a roster, removing a player, deleting a saved
+session, clearing scores) ask first with a small inline confirm in the row itself
+— no dialog, no dimmed page.
+
+---
+
+## Multi-tenancy
+
+One deployment serves many clubs, and a club never sees another's data.
+
+- **Registering.** `POST /api/clubs` with the shared `INVITE_CODE` creates the
+  club and its login, and signs that browser in. Nothing else is created: a new
+  club sees an empty app and names its own first roster rather than inheriting
+  one it did not choose. There is no invite-code table — rotating the code is an
+  env edit.
+- **One login page.** Usernames are globally unique and case-insensitive — the
+  username is what resolves the club, so there are no slugs or subdomains and the
+  sign-in screen shows no club name. Nothing about a club is knowable before
+  signing in.
+- **Scoping.** Every tenant-owned table carries `club_id`, and every exported
+  query in `db.js` takes `clubId` as its **first** argument. That is deliberate: a
+  call site that forgets it throws immediately instead of quietly serving another
+  club's rows. Every by-id lookup (`getRoster`, `getMember`, `getSession`, …)
+  filters on `club_id` too — a UUID is hard to guess, but hard-to-guess is not
+  authorization, and ids travel in URLs and screenshots.
+- **Sign out everywhere.** The session cookie carries `{ clubId, loginId, iat }`.
+  A password change stamps `clubs.sessions_valid_after`, and every cookie minted
+  before that instant stops being accepted. With one password shared by a club's
+  admins, that is the only way to evict someone who has left.
+- **Lockout.** Nothing is ever emailed. A club that loses its password is let back
+  in with `npm run reset-password -- <username>`, which also signs every device out.
+  `contact_email` is stored per club purely so you can tell who is asking.
+
+`server/multitenancy.test.js` stands up two clubs, populates both, and drives
+every route as club A asserting it can never read or touch a club B row. It is the
+one test that actually catches this class of bug.
 
 ---
 
@@ -76,17 +127,24 @@ who's here ───────┘                              │
 
 ```
 server/
-  index.js            Fastify app, auth routes, static frontend
+  index.js            entry point: env check, schema, listen
+  app.js              Fastify app factory — auth/registration routes, static
   auth.js             scrypt password check, signed httpOnly session cookie
-  db.js               SQLite schema + roster/session queries
+  db.js               schema + club-scoped queries (clubId is always arg 1)
   routes/
     roster.js         roster CRUD + drag-and-drop reorder
     sessions.js       run the engine, save/list/fetch past sessions
+    settings.js       per-club preferences
+  scripts/
+    db-check.js       is the database reachable and writable?
+    reset-password.js lockout recovery
   engine/
-    pairing.js        the matchup algorithm  (pure, no I/O)
+    pairing.js        the matchup algorithm  (pure, no I/O, tenant-agnostic)
     rng.js            seeded PRNG
-    pairing.test.js   25 tests
+    pairing.test.js   32 tests
+  multitenancy.test.js  17 tests: two clubs, full isolation
 web/                  React frontend (Vite)
+  src/lib/matchupPdf.js  the downloadable sheet (jsPDF, loaded on demand)
 ```
 
 ---
@@ -153,15 +211,29 @@ Turso exists because free hosts give you an ephemeral filesystem — a SQLite fi
 on the box is wiped on every restart and redeploy, which would silently lose the
 roster. Moving just the database off the instance keeps the whole thing free.
 
-**Auth.** The password hash lives in an env var, not the database — so there's no
-user table, no reset flow, no admin UI to build. The session is a signed `httpOnly`
-cookie rather than a localStorage token, and login is rate-limited to 10 attempts
-per 5 minutes.
+**Auth.** Each club's scrypt password hash lives in `club_logins`, keyed by a
+globally unique username — that username is what resolves the club at sign-in. The
+session is a signed `httpOnly` cookie rather than a localStorage token; login is
+rate-limited to 10 attempts per 5 minutes and registration to 5 per hour. One row
+per club today, but `club_logins` is its own table so that named per-admin logins
+later become extra rows rather than a migration.
+
+**The club name is tenant identity, not a preference.** It lives on `clubs.name`
+rather than in the settings key/value table, even though the settings page is
+still where it's edited.
+
+**The downloadable sheet is generated, not screenshotted.** `matchupPdf.js` lays
+the page out with jsPDF's text API, because the on-screen table is interactive —
+score inputs, drag handles, tags — and none of that belongs on paper. jsPDF is
+~390 kB, so it is dynamically imported the moment someone clicks download rather
+than shipped in the main bundle; its optional `doc.html()` dependencies are
+aliased away in `vite.config.js` since nothing reaches them.
 
 **Rank storage.** Men and women are ranked **separately**, each list a contiguous
-`1..N` rewritten in a single transaction on reorder. `normalizeRanks()` runs at
-startup so any database written before the split comes up consistent. The UI
-applies drags optimistically and reverts if the save fails.
+`1..N` rewritten in a single transaction on reorder, scoped to one roster inside
+one club. `normalizeRanks(clubId)` is a repair tool rather than a boot step —
+sweeping every roster in the database at startup would cost more with each club
+that registers. The UI applies drags optimistically and reverts if the save fails.
 
 In a *gendered* ranked round every player on a court shares a gender, so ranks
 compare directly. In a *mixed* ranked round the engine treats the two lists as
@@ -178,7 +250,24 @@ the club or gets re-ranked.
 
 ## Verified
 
-`npm test` covers 25 cases: court capacity and doubles-only, sit-out fairness
+`npm test` runs 70 tests across four files.
+
+**Multi-tenancy (17).** Two clubs registered, populated and driven through the
+real HTTP routes: roster snapshot, saved sessions and settings each scoped to one
+club; a settings write that must not touch the other club; and club A refused when
+it tries to rename, delete, read, copy, reorder, add to, or generate from club B's
+rosters, members and sessions by id. Plus username collision across clubs, a wrong
+invite code, sign-in resolving the club from the username, an anonymous caller
+learning nothing, and "sign out everywhere" evicting every cookie issued before a
+password change while the admin who made the change keeps working.
+
+**Matchup PDF (8).** Header, teams, sit-outs and page numbering; scored and
+unscored nights; an empty round; a departed player; long names wrapping; and
+multi-page breaking.
+
+**Standings (13).** Score-mode ranking arithmetic.
+
+**Pairing engine (32).** Court capacity and doubles-only, sit-out fairness
 across 7 rounds, single-gender courts (and correct reporting when the gender split
 makes them impossible), mixed-team composition, rank grouping and team balance,
 repeat-partner avoidance, preset matchups active in the right rounds only, preset
@@ -187,8 +276,10 @@ simultaneous presets, exact-sides fixed matches, presets on non-consecutive
 rounds, determinism per seed, and note consolidation (round attribution, merging
 across rounds, and staying quiet about unused courts).
 
-The API was smoke-tested end to end: auth gating, roster CRUD, reorder (including
-rejection of a malformed order), generation, saving, and history round-trip.
+The API was smoke-tested end to end against a running server: health probe,
+anonymous `/api/me` leaking nothing, registration, authed roster and settings, a
+rejected invite code, a duplicate username, an uncookied request, the SPA
+fallback, and `reset-password` listing registered clubs.
 
 ---
 
@@ -202,19 +293,62 @@ npm run build
 NODE_ENV=production npm start
 ```
 
-### Render + Turso (free)
+### Render + Turso
 
 1. **Create the database.** Sign up at [turso.tech](https://turso.tech) (no card),
    create a database, and copy its `libsql://…` URL and an auth token.
-2. **Hash the admin password** locally: `npm run hash-password`.
-3. **Deploy.** In Render: *New → Blueprint*, point it at this repo. `render.yaml`
-   creates the service; fill in `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH`,
-   `DATABASE_URL` and `DATABASE_AUTH_TOKEN` in the dashboard. `SESSION_SECRET` is
-   generated for you.
+2. **Deploy.** In Render: *New → Blueprint*, point it at this repo. `render.yaml`
+   creates the service; fill in `INVITE_CODE`, `DATABASE_URL` and
+   `DATABASE_AUTH_TOKEN` in the dashboard. `SESSION_SECRET` is generated for you.
+3. **Register the first club** at the deployed URL using the invite code.
 
-The schema is created automatically on first boot.
+The schema is created automatically on first boot. The health check is
+`/api/health`, a static route that touches no database — a Turso hiccup must not
+read as a dead instance and get the service restarted.
 
-**Free-instance tradeoff:** Render sleeps a free service after 15 minutes idle, so
-the first request afterwards takes about a minute to wake. Fine for weekly club
-use; tell whoever is testing, or they'll assume it's broken. A paid instance type
-removes the sleep — the database setup is unchanged either way.
+`render.yaml` asks for the `starter` instance type. Render sleeps a *free* service
+after 15 minutes idle, so the first request afterwards takes about a minute to
+wake; with several clubs sharing one deployment that lands on whoever arrives
+first. The database setup is unchanged either way.
+
+---
+
+## Backups
+
+**Turso's free tier keeps a 24-hour point-in-time restore window.** Backups are
+continuous — every commit is recoverable — but only for the last day. The paid
+Developer, Scaler and Pro tiers extend that to 10, 30 and 90 days.
+
+A day is enough to undo an accident somebody notices immediately. It is *not*
+enough to catch a bad delete a week later, which for a club that meets weekly is
+a realistic gap. If that matters, either move up a Turso tier or take periodic
+dumps:
+
+```bash
+turso db shell <database> .dump > picklegen-$(date +%F).sql
+```
+
+Restoring is not in-place — it creates a **new** database, so the connection
+string has to be updated afterwards:
+
+```bash
+turso db create picklegen-restored --from-db picklegen --timestamp 2026-08-29T12:00:00Z
+turso db tokens create picklegen-restored
+```
+
+Then point `DATABASE_URL` and `DATABASE_AUTH_TOKEN` at the new database and
+redeploy. You cannot restore into a database that already exists, the old one is
+not deleted for you, and the restored copy counts against your database quota.
+
+---
+
+## Privacy
+
+Clubs store the real names of their members. Nothing is shared between clubs,
+nothing is sent to any third party, and the app sends no email of any kind.
+
+A club can delete a player from its roster at any time; players are soft-deleted
+so that saved sessions from before they left still render, and a hard delete of a
+club's data can be done on request. Whoever runs a deployment should publish a
+contact address for deletion requests — the `contact_email` captured at
+registration is the address that club will be contacted at.

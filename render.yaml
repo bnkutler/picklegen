@@ -5,22 +5,21 @@ services:
   - type: web
     name: picklegen
     runtime: node
-    plan: free
+    plan: starter
     # --include=dev is required: NODE_ENV=production (below) otherwise makes
     # npm skip devDependencies, and Vite lives there -- the frontend build
     # would fail with "vite: command not found".
     buildCommand: npm ci --include=dev && npm run build
     startCommand: node server/index.js
-    healthCheckPath: /api/me
+    # A static probe that touches no database, so a Turso hiccup cannot read as
+    # a dead instance and get the service restarted.
+    healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV
         value: production
 
-      # Shared admin login.
-      - key: ADMIN_USERNAME
-        sync: false
-      # Generate locally with: npm run hash-password
-      - key: ADMIN_PASSWORD_HASH
+      # One shared code that gates club registration. Rotate by editing it here.
+      - key: INVITE_CODE
         sync: false
 
       # Render generates a strong random value on first deploy.

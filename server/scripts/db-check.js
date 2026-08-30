@@ -7,7 +7,8 @@
 // same way the server does, so a pass here means the server will connect too.
 
 import 'dotenv/config';
-import { db, initDb, listMembers, listRosters, listSessions } from '../db.js';
+import { randomUUID } from 'node:crypto';
+import { db, initDb } from '../db.js';
 
 const url = process.env.DATABASE_URL || `file:${process.env.DATABASE_PATH || './data/picklegen.db'}`;
 const remote = url.startsWith('libsql://') || url.startsWith('https://');
@@ -42,17 +43,19 @@ await step('connect', async () => {
 await step('create schema', async () => {
   await initDb();
 });
+// This is a connectivity check, not a tenant operation, so it writes its probe
+// into a throwaway club of its own rather than borrowing a real one's rows.
 await step('write + read back', async () => {
   const probe = `__dbcheck_${Date.now()}`;
-  const [roster] = await listRosters();
+  const clubId = randomUUID();
+  const ts = new Date().toISOString();
   await db.execute({
-    sql: `INSERT INTO members (id, roster_id, name, gender, rank, active, created_at, updated_at)
-          VALUES (?, ?, ?, 'F', 9999, 0, ?, ?)`,
-    args: [probe, roster?.id ?? null, probe, new Date().toISOString(), new Date().toISOString()],
+    sql: 'INSERT INTO clubs (id, name, slug, created_at) VALUES (?, ?, ?, ?)',
+    args: [clubId, probe, probe, ts],
   });
-  const rs = await db.execute({ sql: 'SELECT name FROM members WHERE id = ?', args: [probe] });
+  const rs = await db.execute({ sql: 'SELECT name FROM clubs WHERE id = ?', args: [clubId] });
   const found = rs.rows[0]?.name === probe;
-  await db.execute({ sql: 'DELETE FROM members WHERE id = ?', args: [probe] });
+  await db.execute({ sql: 'DELETE FROM clubs WHERE id = ?', args: [clubId] });
   if (!found) throw new Error('wrote a row but could not read it back');
 });
 await step('transaction (rollback safe)', async () => {
@@ -61,9 +64,12 @@ await step('transaction (rollback safe)', async () => {
   await tx.rollback();
 });
 
-const [rosters, members, sessions] = [await listRosters(), await listMembers(), await listSessions()];
+const count = async (table) =>
+  Number((await db.execute(`SELECT COUNT(*) AS n FROM ${table}`)).rows[0].n);
+
 console.log(`\n✓ database is reachable and writable`);
-console.log(`  rosters: ${rosters.length} (${rosters.map((r) => r.name).join(', ') || 'none'})`);
-console.log(`  players: ${members.length} across all rosters`);
-console.log(`  history: ${sessions.length} saved session${sessions.length === 1 ? '' : 's'}\n`);
+console.log(`  clubs:   ${await count('clubs')}`);
+console.log(`  rosters: ${await count('rosters')} across all clubs`);
+console.log(`  players: ${await count('members')} across all clubs`);
+console.log(`  history: ${await count('sessions')} saved sessions\n`);
 process.exit(0);

@@ -1,5 +1,6 @@
 import { useState, useMemo, useEffect } from 'react';
 import { api } from '../api.js';
+import ConfirmButton from '../components/ConfirmButton.jsx';
 
 // A club can keep several rosters — a full membership list, a Tuesday-night
 // group, last season's ladder. Each is its own ranked list, and within one
@@ -80,13 +81,16 @@ export default function Roster({ rosters, members, applySnapshot, onAuthLoss }) 
 
   async function removeRoster() {
     if (!selected) return;
-    const warning =
-      playerCount === 0
-        ? `delete the roster "${selected.name}"?`
-        : `delete the roster "${selected.name}" and its ${playerCount} players? saved matchups stay readable.`;
-    if (!confirm(warning)) return;
     await run(() => api.removeRoster(selected.id));
   }
+
+  // Short enough to sit in the row next to the button. The reassurance about
+  // saved matchups moves to the hint below, where it can be read unhurried.
+  const removeRosterQuestion = selected
+    ? playerCount === 0
+      ? 'delete this roster?'
+      : `delete this roster and its ${playerCount} players?`
+    : '';
 
   const editing = members.find((m) => m.id === editingId);
   const groupSize = byGender[newGender].length;
@@ -122,6 +126,12 @@ export default function Roster({ rosters, members, applySnapshot, onAuthLoss }) 
               }
             }}
           />
+        )}
+
+        {rosters.length === 0 && !creating && (
+          <p className="empty">
+            no rosters yet — add one to start listing players.
+          </p>
         )}
 
         {rosters.length > 1 && (
@@ -173,13 +183,14 @@ export default function Roster({ rosters, members, applySnapshot, onAuthLoss }) 
                     {adding ? 'cancel' : '+ add player'}
                   </button>
                   {rosters.length > 1 && (
-                    <button
+                    <ConfirmButton
                       className="btn-danger btn-sm"
-                      onClick={removeRoster}
-                      title={`delete the roster "${selected.name}"`}
+                      question={removeRosterQuestion}
+                      onConfirm={removeRoster}
+                      title={`delete the roster "${selected.name}" — saved matchups stay readable`}
                     >
                       delete roster
-                    </button>
+                    </ConfirmButton>
                   )}
                 </div>
               </>
@@ -243,7 +254,6 @@ export default function Roster({ rosters, members, applySnapshot, onAuthLoss }) 
                   if (await run(() => api.updateMember(id, patch))) setEditingId(null);
                 }}
                 onDelete={async (member) => {
-                  if (!confirm(`remove ${member.name} from ${selected.name}?`)) return;
                   if (await run(() => api.removeMember(member.id))) setEditingId(null);
                 }}
                 onCancelEdit={() => setEditingId(null)}
@@ -470,10 +480,11 @@ function EditRow({ member, onSave, onDelete, onCancel }) {
       <button className="btn-primary btn-sm" onClick={() => onSave(member.id, { name, gender })}>
         save
       </button>
-      <button
-        type="button"
+      <ConfirmButton
         className="icon-danger"
-        onClick={() => onDelete(member)}
+        question={`remove ${member.name}?`}
+        confirmLabel="remove"
+        onConfirm={() => onDelete(member)}
         title={`remove ${member.name}`}
         aria-label={`remove ${member.name} from this roster`}
       >
@@ -488,7 +499,7 @@ function EditRow({ member, onSave, onDelete, onCancel }) {
             strokeLinejoin="round"
           />
         </svg>
-      </button>
+      </ConfirmButton>
       <button className="btn-ghost btn-sm" onClick={onCancel}>
         cancel
       </button>

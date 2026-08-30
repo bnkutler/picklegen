@@ -2,7 +2,7 @@ import { getSettings, saveSettings, RANKING_RULES } from '../db.js';
 import { MIN_RANK_GROUP } from '../engine/pairing.js';
 
 export default async function settingsRoutes(app) {
-  app.get('/api/settings', async () => ({ settings: await getSettings() }));
+  app.get('/api/settings', async (request) => ({ settings: await getSettings(request.club.id) }));
 
   app.put('/api/settings', async (request, reply) => {
     const { clubName, rankStrength, scoreRanking } = request.body ?? {};
@@ -13,6 +13,8 @@ export default async function settingsRoutes(app) {
         .send({ error: `score mode ranking must be one of: ${RANKING_RULES.join(', ')}.` });
     }
 
+    // The club name is tenant identity now -- it lives on clubs.name rather
+    // than in the settings table -- but this is still where it is edited.
     if (clubName !== undefined) {
       if (typeof clubName !== 'string' || !clubName.trim()) {
         return reply.code(400).send({ error: 'the club name cannot be empty.' });
@@ -27,7 +29,9 @@ export default async function settingsRoutes(app) {
       if (problem) return reply.code(400).send({ error: problem });
     }
 
-    return { settings: await saveSettings({ clubName, rankStrength, scoreRanking }) };
+    return {
+      settings: await saveSettings(request.club.id, { clubName, rankStrength, scoreRanking }),
+    };
   });
 }
 

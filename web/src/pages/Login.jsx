@@ -1,7 +1,11 @@
 import { useState } from 'react';
 import { api } from '../api.js';
 
-export default function Login({ clubName, onSignedIn }) {
+/**
+ * Nothing is known about the club before sign-in -- the username is what
+ * resolves it -- so this screen deliberately shows no club name.
+ */
+export default function Login({ onSignedIn, onRegister }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -29,7 +33,6 @@ export default function Login({ clubName, onSignedIn }) {
           <h1>
             picklegen<span className="brand-cursor" aria-hidden="true" />
           </h1>
-          {clubName && <p>{clubName}</p>}
         </div>
         <form className="card" onSubmit={submit}>
           {error && <div className="msg msg-error">{error}</div>}
@@ -59,6 +62,12 @@ export default function Login({ clubName, onSignedIn }) {
           <button className="btn-primary" style={{ width: '100%' }} disabled={busy}>
             {busy ? 'signing in…' : 'sign in'}
           </button>
+          <p className="hint" style={{ margin: '12px 0 0', textAlign: 'center' }}>
+            new club?{' '}
+            <button type="button" className="link-btn" onClick={onRegister}>
+              register one
+            </button>
+          </p>
         </form>
       </div>
     </div>

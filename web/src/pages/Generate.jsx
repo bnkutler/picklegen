@@ -3,7 +3,9 @@ import { api } from '../api.js';
 import MatchupView from '../components/MatchupView.jsx';
 import Standings from '../components/Standings.jsx';
 import InfoTip from '../components/InfoTip.jsx';
+import ConfirmButton from '../components/ConfirmButton.jsx';
 import { scoreProgress, DEFAULT_RANKING_RULE } from '../lib/standings.js';
+import { downloadMatchupPdf } from '../lib/matchupPdf.js';
 
 let presetCounter = 0;
 const newPreset = () => ({
@@ -142,16 +144,35 @@ export default function Generate({ rosters, members, settings, state, setState, 
     }
   }
 
+  // One label for the night, so a downloaded sheet and the history entry for
+  // the same session agree on what it is called.
+  const sessionLabel = () =>
+    new Date().toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+
+  async function download() {
+    setBusy('download');
+    setError('');
+    try {
+      await downloadMatchupPdf({
+        result: generated.result,
+        players: generated.players,
+        label: sessionLabel(),
+        clubName: settings?.clubName,
+        scores,
+      });
+    } catch {
+      setError('could not build the pdf. try again.');
+    } finally {
+      setBusy('');
+    }
+  }
+
   async function save() {
     setBusy('save');
     setError('');
     try {
       await api.saveSession({
-        label: new Date().toLocaleDateString('en-US', {
-          weekday: 'short',
-          month: 'short',
-          day: 'numeric',
-        }),
+        label: sessionLabel(),
         instruction: describePlan(courts, rounds, presets, rankStrength),
         // The plan the server actually ran, with the rank group resolved.
         plan: generated.plan ?? buildPlan(),
@@ -480,9 +501,6 @@ export default function Generate({ rosters, members, settings, state, setState, 
                 <button className="btn-primary" onClick={save} disabled={busy === 'save' || saved}>
                   {saved ? '✓ saved to history' : busy === 'save' ? 'saving…' : 'save these matchups'}
                 </button>
-                <button className="btn-secondary" onClick={() => window.print()}>
-                  print
-                </button>
                 <button
                   className={scoreMode ? 'btn-primary' : 'btn-secondary'}
                   aria-pressed={scoreMode}
@@ -497,6 +515,16 @@ export default function Generate({ rosters, members, settings, state, setState, 
                   }
                 >
                   {scoreMode ? '✓ score mode' : 'score mode'}
+                </button>
+                {/* Stands apart from the three buttons that change the night --
+                    this one only takes a copy of it away. */}
+                <button
+                  className="btn-secondary"
+                  style={{ marginLeft: 'auto' }}
+                  onClick={download}
+                  disabled={busy === 'download'}
+                >
+                  {busy === 'download' ? 'building…' : '↓ download pdf'}
                 </button>
               </div>
 
@@ -518,16 +546,14 @@ export default function Generate({ rosters, members, settings, state, setState, 
                   </span>
                   <div className="btn-row" style={{ marginLeft: 'auto' }}>
                     {progress.entered > 0 && (
-                      <button
+                      <ConfirmButton
                         className="btn-ghost btn-sm"
-                        onClick={() => {
-                          if (confirm('clear every score entered so far?')) {
-                            set({ scores: {}, ended: false });
-                          }
-                        }}
+                        question="clear every score?"
+                        confirmLabel="clear"
+                        onConfirm={() => set({ scores: {}, ended: false })}
                       >
                         clear scores
-                      </button>
+                      </ConfirmButton>
                     )}
                     <button
                       className="btn-primary btn-sm"

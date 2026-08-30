@@ -588,3 +588,33 @@ label { display: block; font-size: .74rem; font-weight: 600; color: var(--ink-2)
   .card { border: 0; padding: 0; }
   .round-block { break-inside: avoid; }
 }
+
+/* An inline text button that reads as a link, for the login/register swap and
+   other in-sentence actions. Underlined rather than coloured: the neon accent
+   is a fill, never text (see the palette note at the top of this file). */
+.link-btn {
+  font-size: inherit; font-weight: 700; color: var(--ink);
+  background: none; border: none; padding: 0;
+  text-decoration: underline; text-underline-offset: 2px;
+}
+.link-btn:hover { text-decoration-thickness: 2px; }
+
+/* ---------- inline confirm ---------- */
+/* Replaces the button it guards, rather than covering the page: same row, same
+   rhythm, so nothing jumps when a destructive action asks to be confirmed. */
+.confirm-inline {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 2px 4px 2px 8px;
+  border: 1px solid var(--alert); border-radius: var(--radius);
+  background: var(--alert-wash);
+  white-space: nowrap;
+}
+.confirm-q { font-size: .72rem; font-weight: 700; color: var(--alert); }
+.confirm-inline button {
+  font-size: .72rem; font-weight: 700; padding: 3px 8px;
+  border-radius: var(--radius); border: 1px solid transparent;
+}
+.confirm-yes { background: var(--alert); color: var(--paper); }
+.confirm-yes:hover { filter: brightness(1.12); }
+.confirm-no { background: var(--paper); color: var(--ink-2); border-color: var(--line-2); }
+.confirm-no:hover { color: var(--ink); }

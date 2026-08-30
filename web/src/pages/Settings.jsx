@@ -76,7 +76,8 @@ export default function Settings({ settings, setSettings, onAuthLoss }) {
   if (!settings?.rankStrength) return <p className="empty">loading settings…</p>;
 
   return (
-    <form onSubmit={save} style={{ maxWidth: 620 }}>
+    <div style={{ maxWidth: 620 }}>
+      <form onSubmit={save}>
       <div className="card">
         <div className="card-head">
           <h1>settings</h1>
@@ -97,7 +98,7 @@ export default function Settings({ settings, setSettings, onAuthLoss }) {
             }}
           />
           <p className="hint" style={{ margin: '4px 0 0' }}>
-            shown under picklegen at the top of every page, and on the sign-in screen.
+            shown under picklegen at the top of every page.
           </p>
         </div>
       </div>
@@ -209,7 +210,121 @@ export default function Settings({ settings, setSettings, onAuthLoss }) {
         <button className="btn-primary" disabled={busy || problems.length > 0}>
           {saved ? '✓ saved' : busy ? 'saving…' : 'save settings'}
         </button>
+        </div>
+      </form>
+
+      <PasswordCard onAuthLoss={onAuthLoss} />
+    </div>
+  );
+}
+
+/**
+ * Change the club's shared password.
+ *
+ * With one password shared by every admin, this is also how a club evicts
+ * someone who has left: changing it signs every other device out. Nothing is
+ * emailed by this app, so there is no self-serve reset -- a club that loses
+ * this password has to be let back in from the command line.
+ */
+function PasswordCard({ onAuthLoss }) {
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [done, setDone] = useState(false);
+
+  const problem =
+    next.length > 0 && next.length < 8
+      ? 'use a password of at least 8 characters.'
+      : confirm.length > 0 && next !== confirm
+        ? 'the two new passwords do not match.'
+        : '';
+
+  async function submit(e) {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    setDone(false);
+    try {
+      await api.changePassword(current, next);
+      setCurrent('');
+      setNext('');
+      setConfirm('');
+      setDone(true);
+    } catch (err) {
+      onAuthLoss?.(err);
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const ready = current && next.length >= 8 && next === confirm;
+
+  return (
+    <form className="card" onSubmit={submit}>
+      <div className="card-head">
+        <h2>club password</h2>
       </div>
+
+      {error && <div className="msg msg-error">{error}</div>}
+      {done && (
+        <div className="msg msg-note">
+          password changed. everyone else signed in to this club has been signed out.
+        </div>
+      )}
+
+      <p className="hint">
+        everyone who runs your club's matchups shares this password. changing it signs every
+        other device out — which is how you remove someone who has left.
+      </p>
+
+      <div className="field">
+        <label htmlFor="pw-current">current password</label>
+        <input
+          id="pw-current"
+          type="password"
+          value={current}
+          autoComplete="current-password"
+          onChange={(e) => {
+            setCurrent(e.target.value);
+            setDone(false);
+          }}
+        />
+      </div>
+      <div className="field">
+        <label htmlFor="pw-new">new password</label>
+        <input
+          id="pw-new"
+          type="password"
+          value={next}
+          autoComplete="new-password"
+          onChange={(e) => {
+            setNext(e.target.value);
+            setDone(false);
+          }}
+        />
+      </div>
+      <div className="field">
+        <label htmlFor="pw-confirm">new password again</label>
+        <input
+          id="pw-confirm"
+          type="password"
+          value={confirm}
+          autoComplete="new-password"
+          onChange={(e) => {
+            setConfirm(e.target.value);
+            setDone(false);
+          }}
+        />
+      </div>
+
+      {problem && <div className="msg msg-note">{problem}</div>}
+
+      <button className="btn-primary" disabled={busy || !ready}>
+        {busy ? 'changing…' : 'change password'}
+      </button>
     </form>
   );
 }

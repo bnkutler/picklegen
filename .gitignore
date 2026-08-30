@@ -1,6 +1,10 @@
 node_modules/
 dist/
 data/
+# Every local env file, including timestamped backups -- these hold the
+# session secret and database tokens. The example file carries no secrets.
 .env
+.env.*
+!.env.example
 .DS_Store
 *.log
