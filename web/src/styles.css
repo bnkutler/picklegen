@@ -331,6 +331,13 @@ label { display: block; font-size: .74rem; font-weight: 600; color: var(--ink-2)
   margin: 6px 0; color: var(--ink-2); font-size: .68rem; font-weight: 700; letter-spacing: .06em;
 }
 .vs-rule::before, .vs-rule::after { content: ''; flex: 1; height: 1px; background: var(--line-2); }
+.preset-kind { margin-bottom: 8px; }
+/* set pair: stands in for the opponent slots, same height so the card doesn't jump */
+.drawn-opponents {
+  display: flex; align-items: center; justify-content: center; min-height: 32px; margin: 0;
+  border: 1px dashed var(--line-2); border-radius: var(--radius);
+  color: var(--ink-2); font-size: .78rem; font-style: italic;
+}
 
 .slot { flex: 1; min-width: 0; position: relative; }
 .slot-filled {

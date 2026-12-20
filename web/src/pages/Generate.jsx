@@ -10,6 +10,9 @@ import { downloadMatchupPdf } from '../lib/matchupPdf.js';
 let presetCounter = 0;
 const newPreset = () => ({
   key: `preset-${++presetCounter}`,
+  // 'match' names all four players; 'pair' names one team and lets the engine
+  // draw their opponents.
+  kind: 'match',
   teamA: [null, null],
   teamB: [null, null],
   rounds: [1],
@@ -20,8 +23,10 @@ const GROUPS = [
   { gender: 'M', title: 'men' },
 ];
 
-const presetPlayerIds = (p) => [...p.teamA, ...p.teamB].filter(Boolean);
-const presetComplete = (p) => presetPlayerIds(p).length === 4;
+// A set pair keeps its opponent slots around (so toggling back restores them)
+// but ignores them everywhere else.
+const presetPlayerIds = (p) => (p.kind === 'pair' ? p.teamA : [...p.teamA, ...p.teamB]).filter(Boolean);
+const presetComplete = (p) => presetPlayerIds(p).length === (p.kind === 'pair' ? 2 : 4);
 
 const STRENGTHS = ['low', 'medium', 'high'];
 
@@ -70,7 +75,9 @@ export default function Generate({ rosters, members, settings, state, setState, 
     if (rounds.length === 0) list.push('add at least one round.');
 
     presets.forEach((preset, i) => {
-      if (!presetComplete(preset)) list.push(`preset ${i + 1} needs all four players.`);
+      if (!presetComplete(preset)) {
+        list.push(`preset ${i + 1} needs ${preset.kind === 'pair' ? 'both partners' : 'all four players'}.`);
+      }
       if (preset.rounds.length === 0) list.push(`preset ${i + 1} has no rounds selected.`);
       const missing = presetPlayerIds(preset).filter((id) => !presentIds.includes(id));
       if (missing.length > 0) {
@@ -117,9 +124,9 @@ export default function Generate({ rosters, members, settings, state, setState, 
       lockedGroups: presets
         .filter((p) => presetComplete(p) && p.rounds.length > 0)
         .map((p) => ({
-          // order matters: [teamA, teamA, teamB, teamB]
-          playerIds: [...p.teamA, ...p.teamB],
-          mode: 'fixed-match',
+          // order matters for a fixed match: [teamA, teamA, teamB, teamB]
+          playerIds: presetPlayerIds(p),
+          mode: p.kind === 'pair' ? 'same-team' : 'fixed-match',
           rounds: p.rounds.filter((r) => r <= rounds.length),
         })),
     };
@@ -354,10 +361,6 @@ export default function Generate({ rosters, members, settings, state, setState, 
               + add preset
             </button>
           </div>
-          <p className="hint">
-            optional. set an exact match — who partners whom and who they play — and pick the rounds
-            it runs. everyone else gets matched around them.
-          </p>
 
           {presets.length === 0 ? (
             <p className="empty" style={{ padding: '12px 0' }}>
@@ -635,6 +638,17 @@ function PresetCard({ index, preset, present, roundCount, onChange, onRemove }) 
         </button>
       </div>
 
+      <div className="preset-kind">
+        <Segmented
+          value={preset.kind}
+          options={[
+            { value: 'match', label: 'full match' },
+            { value: 'pair', label: 'set pair' },
+          ]}
+          onChange={(kind) => onChange({ kind })}
+        />
+      </div>
+
       <div className="side">
         <PlayerSlot
           id={preset.teamA[0]}
@@ -653,21 +667,25 @@ function PresetCard({ index, preset, present, roundCount, onChange, onRemove }) 
 
       <div className="vs-rule">vs</div>
 
-      <div className="side">
-        <PlayerSlot
-          id={preset.teamB[0]}
-          present={present}
-          used={used}
-          onPick={(id) => setSlot('teamB', 0, id)}
-        />
-        <span className="side-amp">&amp;</span>
-        <PlayerSlot
-          id={preset.teamB[1]}
-          present={present}
-          used={used}
-          onPick={(id) => setSlot('teamB', 1, id)}
-        />
-      </div>
+      {preset.kind === 'pair' ? (
+        <p className="drawn-opponents">opponents drawn each round</p>
+      ) : (
+        <div className="side">
+          <PlayerSlot
+            id={preset.teamB[0]}
+            present={present}
+            used={used}
+            onPick={(id) => setSlot('teamB', 0, id)}
+          />
+          <span className="side-amp">&amp;</span>
+          <PlayerSlot
+            id={preset.teamB[1]}
+            present={present}
+            used={used}
+            onPick={(id) => setSlot('teamB', 1, id)}
+          />
+        </div>
+      )}
 
       <label style={{ marginTop: 9, marginBottom: 0 }}>rounds they play this match</label>
       <div className="round-picker">
@@ -781,8 +799,9 @@ function describePlan(courts, rounds, presets, rankStrength) {
   }
   parts.push(grouped.map((g) => `${g.count} ${g.label}`).join(', then '));
   if (rounds.some((r) => r.ranked)) parts.push(`${rankStrength} rank strength`);
-  if (presets.length > 0) {
-    parts.push(`${presets.length} preset${presets.length === 1 ? '' : 's'}`);
-  }
+  const pairs = presets.filter((p) => p.kind === 'pair').length;
+  const matches = presets.length - pairs;
+  if (matches > 0) parts.push(`${matches} preset match${matches === 1 ? '' : 'es'}`);
+  if (pairs > 0) parts.push(`${pairs} set pair${pairs === 1 ? '' : 's'}`);
   return parts.join(' · ');
 }

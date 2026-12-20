@@ -444,6 +444,31 @@ describe('locked groups', () => {
     expect(together).toBe(true);
   });
 
+  it('draws fresh opponents for a set pair across rounds, within the round rules', () => {
+    // p1 (F) + p7 (M) is a set pair: the engine picks who they face.
+    const res = generateMatchups({
+      plan: {
+        courts: 3,
+        rounds: [1, 2, 3].map((index) => ({ index, type: 'mixed', ranked: false })),
+        lockedGroups: [{ playerIds: ['p1', 'p7'], mode: 'same-team', rounds: [1, 2, 3] }],
+      },
+      players: makePlayers(12),
+      seed: 4,
+    });
+    const gender = new Map(makePlayers(12).map((p) => [p.id, p.gender]));
+    const opponents = res.rounds.map((round) => {
+      const court = round.courts.find((c) => [...c.teamA, ...c.teamB].includes('p1'));
+      const [mine, theirs] = court.teamA.includes('p1')
+        ? [court.teamA, court.teamB]
+        : [court.teamB, court.teamA];
+      expect([...mine].sort()).toEqual(['p1', 'p7']);
+      // mixed round: the drawn opponents are one woman and one man too
+      expect(theirs.map((id) => gender.get(id)).sort()).toEqual(['F', 'M']);
+      return [...theirs].sort().join('+');
+    });
+    expect(new Set(opponents).size).toBe(3);
+  });
+
   it('never lets a locked player sit out', () => {
     const res = generateMatchups({
       plan: {
